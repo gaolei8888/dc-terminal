@@ -23,11 +23,13 @@ busy_pattern = "esc to interrupt"
 # 判定退回「不表态」——保持原状态，不会退回到谎称空闲。
 idle_pattern = "(?m)^❯|bypass permissions on"
 error_pattern = "API Error|Connection closed mid-response"
-# 弹框等人：Claude 的确认框最后一行独占一行写这句。实测（2026-11-19，
-# 本机 11 个会话）：启动时的「信任这个文件夹吗」弹框。锚在**整屏最后一行
+# 弹框等人：Claude 的确认框 / 选择框最后一行独占一行写这句。实测过三种：
+# 启动时「信任这个文件夹吗」的 `Enter to confirm · Esc to cancel`（2026-11-19，
+# 本机 11 个会话）；问你选一项的 `Enter to select · ↑/↓ to navigate · Esc to cancel`
+# 和 `Enter to select · Esc to go back`（2026-11-26）。锚在**整屏最后一行
 # 非空行**（`\z`）——agent 回答里引用这句、哪怕独占一行，下面也还压着输入框
 # 和底栏，不能把会话判成「等你回答」。
-ask_pattern = '(?m)^\s*Enter to confirm · Esc to cancel\s*\z'
+ask_pattern = '(?m)^\s*(?:Enter to confirm · Esc to cancel|Enter to select · (?:↑/↓ to navigate · )?Esc to (?:cancel|go back))\s*\z'
 # 看板 activity 那一列要丢掉的底栏噪音（见 `profile.rs::Profile::activity_noise`）。
 # 每条整段匹配一段 ` · ` 切开的文字（开头的 `⏵⏵`、`←` 这类符号去掉后再比一次）。都是本机真实看板上抄下来的（claude 2.1.33x，
 # 2026-11-26）：空闲时整行就是这些，干活时夹在中间的 `1 shell` 才是有用的那段。

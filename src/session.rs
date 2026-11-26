@@ -2671,6 +2671,29 @@ mod tests {
  Enter to confirm · Esc to cancel
 ";
 
+    /// Claude 问你选一项的框（AskUserQuestion）。最后四行抄自 2026-11 一次
+    /// dco 截图（`Chat about this` 那一项和最后一行原样），上面的问题和前几项
+    /// 是补的——判定只看最后一行。
+    const CLAUDE_SELECT_DIALOG: &str = "\
+ 要先做哪一项？
+ ❯ 1. 七队分解
+   2. 球队页文案
+   3. 发到 issue
+   4. Type something.
+────────────────────────────────────────────────────────────────────────
+   5. Chat about this
+
+ Enter to select · ↑/↓ to navigate · Esc to cancel
+";
+
+    /// 同一类框的另一种底栏：2026-11-26 `dct ps` 在 dc-nba 会话上抓到的最后
+    /// 一行（`activity` 就是整屏最后一行）。上面几行是补的。
+    const CLAUDE_SELECT_GO_BACK: &str = "\
+ ❯ 1. 做第 1、2 项
+   2. 做第 6 项
+ Enter to select · Esc to go back
+";
+
     fn classify_with(name: &str, text: &str) -> Option<SessionState> {
         let p = crate::profile::Profile::builtin(name).unwrap();
         classify(
@@ -2718,6 +2741,36 @@ mod tests {
             classify_with("claude", &format!("{quoted}{CLAUDE_WORKING}")),
             Some(SessionState::Working)
         );
+    }
+
+    /// 「选一项」的框也是在等你：两种底栏都认，claude 系五个 profile 都认。
+    #[test]
+    fn a_claude_family_select_dialog_is_asking() {
+        for name in ["claude", "deepseek", "glm", "kimi", "qwen-api"] {
+            for screen in [CLAUDE_SELECT_DIALOG, CLAUDE_SELECT_GO_BACK] {
+                assert_eq!(
+                    classify_with(name, screen),
+                    Some(SessionState::Asking),
+                    "{name}：停在选择框上的会话是在等人：{screen:?}"
+                );
+            }
+        }
+    }
+
+    /// 选择框的底栏被 agent 引用（独占一行也一样），下面压着活的输入框：不是等人。
+    #[test]
+    fn the_select_footer_quoted_above_a_live_prompt_is_not_asking() {
+        for footer in [
+            "Enter to select · ↑/↓ to navigate · Esc to cancel",
+            "Enter to select · Esc to go back",
+        ] {
+            let quoted = format!("● 底栏写着：\n {footer}\n");
+            assert_eq!(
+                classify_with("claude", &format!("{quoted}{CLAUDE_WAITING_FOR_YOU}")),
+                Some(SessionState::Idle),
+                "{footer}"
+            );
+        }
     }
 
     /// 真弹框底下还可能有几行空白（屏幕没铺满）——仍然是等人。
