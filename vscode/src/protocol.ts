@@ -107,6 +107,7 @@ export type Response =
   | { Instance: { id: number } }
   | { Created: { id: number } }
   | { Screen: ScreenResp }
+  | { Scrolled: ScrollState }
   | { Diff: FileStat[] }
   | { Projects: { recent: string[]; pinned: string[] } }
   | { Profiles: { entries: ProfileEntry[]; warnings: unknown[] } }
