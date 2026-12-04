@@ -1,0 +1,56 @@
+{
+  "name": "dct",
+  "displayName": "dct",
+  "description": "dct sessions board and session panels inside VS Code",
+  "version": "0.0.1",
+  "publisher": "dataclue",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "main": "dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "dct",
+          "title": "dct",
+          "icon": "media/dct.svg"
+        }
+      ]
+    },
+    "views": {
+      "dct": [
+        {
+          "id": "dct.board",
+          "name": "dct"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "package": "npm run build && vsce package --no-dependencies"
+  },
+  "dependencies": {
+    "@xterm/xterm": "5.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

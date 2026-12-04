@@ -1,0 +1,123 @@
+// dct 守护进程的 JSON-lines 协议（src/proto.rs、session.rs、pty.rs、git.rs 的 TS 镜像）。
+// serde 外部标签：单元变体是裸字符串，其余是 {变体名: 内容}。
+
+export const PROTOCOL_VERSION = 28;
+
+export type SessionState = "Working" | "Asking" | "Idle" | "Stopped" | "Failed" | "Unknown";
+
+export interface SessionInfo {
+  id: number;
+  profile: string;
+  dir: string;
+  state: SessionState;
+  activity: string;
+  is_agent: boolean;
+  /** 会话的稳定名字；空串（或旧守护进程没发）退回 `profile`。 */
+  tag?: string;
+  last_active_ms?: number;
+  /** 非空 = 别的电脑上的会话；本插件只显示本机，这种行要丢掉。 */
+  machine?: string;
+}
+
+export type ScreenColor = "Default" | { Idx: number } | { Rgb: [number, number, number] };
+
+export interface ScreenStyle {
+  fg: ScreenColor;
+  bg: ScreenColor;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  inverse: boolean;
+}
+
+export interface ScreenSpan {
+  text: string;
+  style: ScreenStyle;
+}
+
+export interface ScrollState {
+  agent_owns?: boolean;
+  alt_screen?: boolean;
+  max?: number;
+  offset?: number;
+  new_lines?: number;
+}
+
+export type ScrollBy = { Rows: number } | "Bottom";
+
+export interface ScreenResp {
+  lines: ScreenSpan[][];
+  /** [row, col]，0 起算（src/ui/attach.rs `cursor_at`：`let (row, col) = app.screen_cursor`）。 */
+  cursor: [number, number];
+  cursor_hidden?: boolean;
+  state: SessionState;
+  scroll?: ScrollState;
+}
+
+export interface FileStat {
+  path: string;
+  added: number;
+  removed: number;
+}
+
+export type MouseKind = "WheelUp" | "WheelDown" | { Press: number } | { Release: number };
+
+export interface MouseForward {
+  col: number;
+  row: number;
+  kind: MouseKind;
+  shift: boolean;
+  alt: boolean;
+  ctrl: boolean;
+}
+
+/** 只列出本插件用到的字段；守护进程还会发别的（secret/install/login 等），原样放行。 */
+export interface ProfileEntry {
+  name: string;
+  label: string;
+  note: string;
+  status: unknown;
+  backend_only?: boolean;
+  [extra: string]: unknown;
+}
+
+/** `ErrorCode` 有几十个变体，插件只当不透明值展示/判断。 */
+export type ErrorCode = string | { [variant: string]: unknown };
+
+export type Request =
+  | "Hello"
+  | "List"
+  | "Instance"
+  | "Projects"
+  | { Profiles: { lang: "Zh" | "En" } }
+  | { Create: { dir: string; profile: string; remember: boolean } }
+  | { Input: { id: number; text: string } }
+  | { Screen: { id: number } }
+  | { Resize: { id: number; rows: number; cols: number } }
+  | { Stop: { id: number } }
+  | { Kill: { id: number } }
+  | { Undo: { id: number } }
+  | { Diff: { id: number } }
+  | { Scroll: { id: number; by: ScrollBy } }
+  | { Mouse: { id: number; event: MouseForward } };
+
+export type Response =
+  | { Hello: { protocol: number } }
+  | { Sessions: SessionInfo[] }
+  | { Instance: { id: number } }
+  | { Created: { id: number } }
+  | { Screen: ScreenResp }
+  | { Diff: FileStat[] }
+  | { Projects: { recent: string[]; pinned: string[] } }
+  | { Profiles: { entries: ProfileEntry[]; warnings: unknown[] } }
+  | "Ok"
+  | { Error: ErrorCode };
+
+/** 一行请求，不带换行。 */
+export function encodeRequest(r: Request): string {
+  return JSON.stringify(r);
+}
+
+export function decodeResponse(line: string): Response {
+  return JSON.parse(line) as Response;
+}
