@@ -50,7 +50,12 @@ export function activate(context: vscode.ExtensionContext): void {
       watchRestarts: (c) => SessionPanel.watchRestarts(c),
     },
   });
-  const board = new BoardProvider(manager.board, { hasDct: () => currentDctPath() !== undefined });
+  const board = new BoardProvider(manager.board, {
+    hasDct: () => currentDctPath() !== undefined,
+    // 版本对不上时用新连接探；好了就换连接（经 lifecycle，顺带停掉它自己的重启轮询）。
+    probe: () => probeFresh(create),
+    onRecovered: () => lifecycle.recovered(),
+  });
   const lifecycle = new Lifecycle({
     dctPath: currentDctPath,
     socket,

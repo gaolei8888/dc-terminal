@@ -192,6 +192,35 @@ describe("Lifecycle", () => {
     lc.dispose();
   });
 
+  it("restart: tells the user when the 60s recovery poll gives up", async () => {
+    const env = makeEnv({ probe: async () => "mismatch" });
+    const lc = new Lifecycle(env);
+    await lc.restart();
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(env.calls).toEqual(["terminal /bin/dct", expect.stringMatching(/^error .*(60|dct restart)/)]);
+    lc.dispose();
+  });
+
+  it("restart: a daemon that already answers ok (restarted elsewhere) -> just rebuild, no confirm, no terminal", async () => {
+    const confirm = vi.fn(async (_m: string, _o: string) => true);
+    const env = makeEnv({ confirm, probe: async () => "alive" });
+    await new Lifecycle(env).restart();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(env.calls).toEqual(["rebuild"]);
+  });
+
+  it("recovered(): stops a pending restart poll and rebuilds once", async () => {
+    let ok = false;
+    const env = makeEnv({ probe: async () => (ok ? "alive" : "mismatch") });
+    const lc = new Lifecycle(env);
+    await lc.restart();
+    lc.recovered();
+    ok = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(env.calls).toEqual(["terminal /bin/dct", "rebuild"]);
+    lc.dispose();
+  });
+
   it("restart: declined confirm does nothing", async () => {
     const env = makeEnv({ confirm: async () => false });
     await new Lifecycle(env).restart();

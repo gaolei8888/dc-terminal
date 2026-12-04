@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import { AskingNotifier, sessionLabel, showAsking, type OpenTarget } from "./asking";
 import { InstanceChangedError, MismatchError, isDaemonAbsent, type DaemonConnection } from "./daemon";
 import { t } from "./i18n";
-import type { FileStat, SessionInfo, SessionState } from "./protocol";
+import type { ProbeResult } from "./lifecycle";
+import { PROTOCOL_VERSION, type FileStat, type SessionInfo, type SessionState } from "./protocol";
 
 export { sessionLabel };
 
@@ -62,6 +63,14 @@ export interface BoardOptions {
   intervalMs?: number;
   /** 找得到 dct 吗？false 时「没运行」那一行改成「找不到 dct」（点了去设置）。 */
   hasDct?: () => boolean;
+  /**
+   * 版本对不上时，用全新连接探一次（mismatch 的连接永远是 mismatch，只有新连接看得到守护进程已经换了）。
+   * 报 `alive` → `onRecovered()`（换新连接）。用户自己在终端里 `dct restart` 也能这样接回来。
+   */
+  probe?: () => Promise<ProbeResult>;
+  onRecovered?: () => void;
+  /** 版本对不上时多久探一次，默认 3000ms。 */
+  mismatchProbeMs?: number;
 }
 
 export class BoardProvider implements vscode.TreeDataProvider<Node> {
@@ -80,6 +89,12 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
   private refreshQueued = false;
   private disposed = false;
   private generation = 0;
+  /** 版本对不上时守护进程说的协议号（0 = 答不上 Hello）。 */
+  private mismatchDaemon = 0;
+  private lastProbeAt = 0;
+  private probing = false;
+  /** 这一代连接已经请求过换新连接：不再重复请求。 */
+  private recoveryRequested = false;
   /**
    * 「看改动」的结果，按 (实例, 会话号) 存。⛔ 只有 `dct.diff` 命令往里写：`Diff` 会在用户项目里
    * 跑 `git add -N .`，所以展开、轮询、重画一律只读这份快照，绝不再调 `Diff`。
@@ -97,6 +112,8 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     this.conn = conn;
     this.generation += 1;
     this.polling = false;
+    this.probing = false;
+    this.recoveryRequested = false;
     this.failures = 0;
     this.teardown();
     if (this.timer !== undefined) this.listen();
@@ -162,6 +179,11 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
 
   private async poll(): Promise<void> {
     if (this.polling || this.disposed) return;
+    if (this.status === "mismatch" && this.options.probe !== undefined) {
+      // 这条连接再问也只会是 mismatch：改用新连接探。
+      void this.probeMismatch();
+      return;
+    }
     this.polling = true;
     const gen = this.generation;
     try {
@@ -183,8 +205,11 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
       if (this.disposed || gen !== this.generation) return;
       // 实例变了：onInstanceChanged 已清理并排了下一拍的重新拉取，这里不碰状态。
       if (error instanceof InstanceChangedError) return;
-      if (error instanceof MismatchError || this.conn.state().kind === "mismatch") {
+      const st = this.conn.state();
+      if (error instanceof MismatchError || st.kind === "mismatch") {
+        if (this.status !== "mismatch") this.lastProbeAt = Date.now();
         this.status = "mismatch";
+        this.mismatchDaemon = error instanceof MismatchError ? error.daemon : st.kind === "mismatch" ? st.daemon : 0;
         this.sessions = [];
       } else {
         // 连不上（socket 不在 / 被拒）= 没在跑，立刻显示。其余（超时、答了个错、中途断）= 可能活着
@@ -195,6 +220,29 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
       if (gen === this.generation) this.polling = false;
     }
     if (!this.disposed && gen === this.generation) this.changed.fire(undefined);
+  }
+
+  private async probeMismatch(): Promise<void> {
+    const probe = this.options.probe;
+    if (probe === undefined || this.probing || this.recoveryRequested) return;
+    const now = Date.now();
+    if (now - this.lastProbeAt < (this.options.mismatchProbeMs ?? 3000)) return;
+    this.probing = true;
+    this.lastProbeAt = now;
+    const gen = this.generation;
+    let found: ProbeResult | undefined;
+    try {
+      found = await probe();
+    } catch {
+      found = undefined;
+    } finally {
+      this.probing = false;
+    }
+    if (this.disposed || gen !== this.generation || this.status !== "mismatch" || this.recoveryRequested) return;
+    if (found === "alive") {
+      this.recoveryRequested = true;
+      this.options.onRecovered?.();
+    }
   }
 
   /** 会话没了、或快照来自别的实例：快照作废。 */
@@ -219,7 +267,13 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
         return [{ kind: "info", text: t("daemonDown"), command: "dct.startDaemon" }];
       }
       if (this.status === "unresponsive") return [{ kind: "info", text: t("daemonUnresponsive") }];
-      if (this.status === "mismatch") return [{ kind: "info", text: t("versionMismatch"), command: "dct.restartDaemon" }];
+      if (this.status === "mismatch") {
+        // 守护进程比插件新：重启修不好，只能更新插件。
+        if (this.mismatchDaemon > PROTOCOL_VERSION) {
+          return [{ kind: "info", text: t("extensionTooOld", String(this.mismatchDaemon), String(PROTOCOL_VERSION)) }];
+        }
+        return [{ kind: "info", text: t("versionMismatch"), command: "dct.restartDaemon" }];
+      }
       if (this.status === undefined && this.sessions.length === 0) return [{ kind: "info", text: t("connecting") }];
       if (this.status === "ok" && this.sessions.length === 0) return [{ kind: "info", text: t("noSessions") }];
       const instance = this.instance;

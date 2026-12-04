@@ -145,6 +145,41 @@ describe("BoardProvider", () => {
     b.dispose();
   });
 
+  it("mismatch: probes a fresh connection every few seconds and asks for a rebuild once it is ok", async () => {
+    const c = new FakeConn();
+    c.failWith = new MismatchError(27);
+    c.st = { kind: "mismatch", daemon: 27 };
+    let answer: "mismatch" | "alive" = "mismatch";
+    const probe = vi.fn(async () => answer);
+    const onRecovered = vi.fn();
+    const b = new BoardProvider(asConn(c), { probe, onRecovered });
+    b.start();
+    await flush();
+    expect(b.getTreeItem(b.getChildren()[0]!).command?.command).toBe("dct.restartDaemon");
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(probe.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(probe.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(onRecovered).not.toHaveBeenCalled();
+    answer = "alive"; // 用户自己在终端里 dct restart 了
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onRecovered).toHaveBeenCalledTimes(1);
+    b.dispose();
+  });
+
+  it("a daemon newer than the extension: row says update the extension, no restart action", async () => {
+    const c = new FakeConn();
+    c.failWith = new MismatchError(29);
+    c.st = { kind: "mismatch", daemon: 29 };
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    const item = b.getTreeItem(b.getChildren()[0]!);
+    expect(String(item.label)).toMatch(/29/);
+    expect(String(item.label)).toMatch(/更新|update/i);
+    expect(item.command).toBeUndefined();
+    b.dispose();
+  });
+
   it("instance change: clears synchronously, re-fetches deferred, idempotent", async () => {
     const c = new FakeConn();
     c.list = [s(1, "/a", 1)];

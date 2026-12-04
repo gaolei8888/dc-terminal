@@ -235,6 +235,17 @@ export class Lifecycle {
       this.env.rebuild();
       return;
     }
+    // 守护进程已经换好了（比如用户自己在终端里重启过）：不必再重启一次，换新连接就行。
+    let found: ProbeResult | undefined;
+    try {
+      found = await this.env.probe();
+    } catch {
+      found = undefined;
+    }
+    if (found === "alive") {
+      this.env.rebuild();
+      return;
+    }
     const dct = this.env.dctPath();
     if (dct === undefined) {
       this.env.openSettings();
@@ -254,8 +265,19 @@ export class Lifecycle {
         done();
         this.env.rebuild();
       },
-      done,
+      () => {
+        done();
+        this.env.showError(t("restartGaveUp"));
+      },
     );
+  }
+
+  /** 看板用新连接探到守护进程好了：停掉还在等的轮询，换一次新连接。 */
+  recovered(): void {
+    this.cancelPoll?.();
+    this.cancelPoll = undefined;
+    this.restartLaunched = false;
+    this.env.rebuild();
   }
 
   dispose(): void {
