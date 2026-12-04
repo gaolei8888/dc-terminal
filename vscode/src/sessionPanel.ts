@@ -174,6 +174,11 @@ function fontSettings(): { family: string; size: number } {
   return { family, size };
 }
 
+/** `dct.openPathOn`：只认 `click`，其余（含没设、写错）一律 `cmdClick`。 */
+function openPathOnSetting(): "cmdClick" | "click" {
+  return vscode.workspace.getConfiguration("dct").get<string>("openPathOn") === "click" ? "click" : "cmdClick";
+}
+
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
 
 /** 拖进来的 URI → 本机路径；不是 `file:` 的认不出（返回 undefined）。 */
@@ -309,7 +314,14 @@ export class SessionPanel {
         if (!e.webviewPanel.visible) this.poller.stop();
       }),
       this.panel.onDidDispose(() => this.dispose()),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("dct.openPathOn")) this.postConfig();
+      }),
     );
+  }
+
+  private postConfig(): void {
+    this.post({ type: "config", openPathOn: openPathOnSetting() });
   }
 
   dispose(): void {
@@ -402,6 +414,7 @@ export class SessionPanel {
     switch (m.type) {
       case "ready":
         if (!isInt(m.rows) || !isInt(m.cols) || m.rows === 0 || m.cols === 0) return;
+        this.postConfig();
         // 页面是新加载的（retainContextWhenHidden: false）：上一帧和滚动提示得重发。
         this.lastAnsi = "";
         this.lastHint = undefined;

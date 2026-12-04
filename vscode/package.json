@@ -53,6 +53,16 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Path to the `dct` executable. Empty: try `~/.local/bin/dct`, `~/.cargo/bin/dct`, then `PATH`."
+        },
+        "dct.openPathOn": {
+          "type": "string",
+          "enum": ["cmdClick", "click"],
+          "enumDescriptions": [
+            "Cmd+click (macOS) or Ctrl+click (elsewhere) opens a file path in a session page, like the integrated terminal. A plain click only selects. / 按住 Cmd（macOS）或 Ctrl（其他系统）点击才打开会话页里的文件路径，同集成终端；普通点击只做选择。",
+            "A plain click opens a file path. / 普通点击就打开文件路径。"
+          ],
+          "default": "cmdClick",
+          "markdownDescription": "How to open a file path shown in a dct session page. `cmdClick`: hold Cmd (macOS) or Ctrl (elsewhere) and click, like the integrated terminal; a plain click only selects text. `click`: a plain click opens it. / 点会话页里的文件路径时怎么打开。`cmdClick`：按住 Cmd（macOS）或 Ctrl（其他系统）再点，同集成终端，普通点击只选文字；`click`：普通点击就打开。"
         }
       }
     },

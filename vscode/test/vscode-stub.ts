@@ -76,7 +76,13 @@ export class Uri {
 
 /** 假配置：测试往 `settings` 里塞 `"section.key"` 的值。 */
 export const settings: Record<string, unknown> = {};
+const configEmitter = new EventEmitter<{ affectsConfiguration(section: string): boolean }>();
+/** 测试用：模拟某些配置项变了（`sections` 是变了的完整键名，如 `dct.openPathOn`）。 */
+export function fireConfigChange(...sections: string[]): void {
+  configEmitter.fire({ affectsConfiguration: (s) => sections.some((x) => x === s || x.startsWith(s + ".")) });
+}
 export const workspace = {
+  onDidChangeConfiguration: configEmitter.event,
   workspaceFolders: undefined as { uri: Uri }[] | undefined,
   getConfiguration: (section: string) => ({
     inspect: <T>(key: string): { globalValue?: T; workspaceValue?: T } => ({

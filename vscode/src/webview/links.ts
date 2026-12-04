@@ -112,3 +112,10 @@ export function buildLineMap(cells: readonly CellInfo[]): LineMap {
   });
   return { text, startCol, endCol };
 }
+
+export type OpenPathOn = "cmdClick" | "click";
+
+/** 点路径要不要打开：`click` 随便点；`cmdClick` 要按住 Cmd（macOS）/ Ctrl（其他），同 VS Code 终端。 */
+export function shouldOpenPath(mode: OpenPathOn, ev: { metaKey: boolean; ctrlKey: boolean }, isMac: boolean): boolean {
+  return mode === "click" || (isMac ? ev.metaKey : ev.ctrlKey);
+}

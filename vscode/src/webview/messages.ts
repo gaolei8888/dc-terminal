@@ -33,4 +33,6 @@ export type ToWebview =
   /** 会话结束：页面顶上显示 `text`。 */
   | { type: "ended"; text: string }
   /** 在看历史：显示 `text`（点了回到底部）；没有 `text` = 已在底部，收起。 */
-  | { type: "scroll"; text?: string };
+  | { type: "scroll"; text?: string }
+  /** 设置 `dct.openPathOn`：页面每次加载（`ready` 之后）和设置改变时各发一次。 */
+  | { type: "config"; openPathOn: "cmdClick" | "click" };

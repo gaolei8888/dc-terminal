@@ -469,6 +469,52 @@ describe("SessionPanel", () => {
   });
 });
 
+describe("SessionPanel dct.openPathOn", () => {
+  const settings = (vscode as unknown as { settings: Record<string, unknown> }).settings;
+  const fire = (vscode as unknown as { fireConfigChange(...s: string[]): void }).fireConfigChange;
+  const configs = () => stub.createdPanels[0]!.webview.posted.filter((m) => (m as { type: string }).type === "config");
+  beforeEach(() => {
+    stub.createdPanels.length = 0;
+    delete settings["dct.openPathOn"];
+    SessionPanel.setup(stub.Uri.file("/ext"), vi.fn());
+    SessionPanel.useConnection(new FakeConn());
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+  });
+  afterEach(() => {
+    SessionPanel.closeAll();
+    delete settings["dct.openPathOn"];
+  });
+
+  it("tells the page the setting on every ready, defaulting to cmdClick", () => {
+    stub.createdPanels[0]!.webview.send({ type: "ready", rows: 24, cols: 80 });
+    expect(configs()).toEqual([{ type: "config", openPathOn: "cmdClick" }]);
+    settings["dct.openPathOn"] = "click";
+    stub.createdPanels[0]!.webview.send({ type: "ready", rows: 24, cols: 80 });
+    expect(configs().at(-1)).toEqual({ type: "config", openPathOn: "click" });
+  });
+
+  it("an invalid value falls back to cmdClick", () => {
+    settings["dct.openPathOn"] = "doubleClick";
+    stub.createdPanels[0]!.webview.send({ type: "ready", rows: 24, cols: 80 });
+    expect(configs()).toEqual([{ type: "config", openPathOn: "cmdClick" }]);
+  });
+
+  it("pushes the new value when the setting changes, ignores other settings", () => {
+    settings["dct.openPathOn"] = "click";
+    fire("dct.openPathOn");
+    expect(configs()).toEqual([{ type: "config", openPathOn: "click" }]);
+    fire("editor.fontSize");
+    expect(configs()).toHaveLength(1);
+  });
+
+  it("stops listening once the panel is closed", () => {
+    const panel = stub.createdPanels[0]!;
+    panel.dispose();
+    fire("dct.openPathOn");
+    expect(panel.webview.posted.filter((m) => (m as { type: string }).type === "config")).toEqual([]);
+  });
+});
+
 describe("SessionPanel copy / paste / drop", () => {
   let conn: FakeConn;
   const warnings: unknown[][] = [];

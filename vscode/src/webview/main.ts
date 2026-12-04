@@ -13,7 +13,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { MAX_IMAGE_BYTES, MAX_PASTE_CHARS, pickPaste } from "./clipboard";
 import { keyGoesToVSCode } from "./keys";
-import { buildLineMap, findPaths } from "./links";
+import { buildLineMap, findPaths, shouldOpenPath, type OpenPathOn } from "./links";
 import type { ToHost, ToWebview } from "./messages";
 import { WheelAccumulator } from "./wheel";
 
@@ -159,6 +159,9 @@ document.addEventListener(
 
 // 点屏幕上的路径：按格子（不是字符串下标）算链接范围，宽字符才对得上。
 // 只把原文交给主进程，解析、核实存在、打开都在那边。
+// 默认 cmdClick（同 VS Code 终端）；主进程在 `ready` 后和设置改变时发 `config` 来更新。
+let openPathOn: OpenPathOn = "cmdClick";
+const isMac = /Mac/i.test(navigator.platform);
 term.registerLinkProvider({
   provideLinks(y, callback) {
     const bufLine = term.buffer.active.getLine(y - 1);
@@ -175,7 +178,9 @@ term.registerLinkProvider({
         start: { x: (map.startCol[hit.start] ?? 0) + 1, y },
         end: { x: (map.endCol[hit.end - 1] ?? 0) + 1, y },
       },
-      activate: () => post({ type: "openPath", path: hit.path, line: hit.line, col: hit.col }),
+      activate: (ev: MouseEvent) => {
+        if (shouldOpenPath(openPathOn, ev, isMac)) post({ type: "openPath", path: hit.path, line: hit.line, col: hit.col });
+      },
     }));
     callback(links.length > 0 ? links : undefined);
   },
@@ -188,6 +193,8 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
   } else if (m.type === "ended") {
     banner.textContent = m.text;
     banner.style.display = "block";
+  } else if (m.type === "config") {
+    openPathOn = m.openPathOn === "click" ? "click" : "cmdClick";
   } else if (m.type === "scroll") {
     // 提示条出现 / 收起会改变终端区高度：ResizeObserver 会重新算行列并告诉主进程。
     scrollbar.textContent = m.text ?? "";

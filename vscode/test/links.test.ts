@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLineMap, findPaths } from "../src/webview/links";
+import { buildLineMap, findPaths, shouldOpenPath } from "../src/webview/links";
 import { isImagePath, resolveLinkPath } from "../src/openPath";
 
 describe("findPaths", () => {
@@ -123,5 +123,23 @@ describe("isImagePath", () => {
     expect(isImagePath("/a/b.PNG")).toBe(true);
     expect(isImagePath("/a/b.svg")).toBe(true);
     expect(isImagePath("/a/b.ts")).toBe(false);
+  });
+});
+
+describe("shouldOpenPath", () => {
+  const plain = { metaKey: false, ctrlKey: false };
+  it("click mode opens on any click", () => {
+    expect(shouldOpenPath("click", plain, true)).toBe(true);
+    expect(shouldOpenPath("click", plain, false)).toBe(true);
+  });
+  it("cmdClick on macOS needs Cmd, not Ctrl", () => {
+    expect(shouldOpenPath("cmdClick", plain, true)).toBe(false);
+    expect(shouldOpenPath("cmdClick", { metaKey: true, ctrlKey: false }, true)).toBe(true);
+    expect(shouldOpenPath("cmdClick", { metaKey: false, ctrlKey: true }, true)).toBe(false);
+  });
+  it("cmdClick elsewhere needs Ctrl, not Meta", () => {
+    expect(shouldOpenPath("cmdClick", plain, false)).toBe(false);
+    expect(shouldOpenPath("cmdClick", { metaKey: false, ctrlKey: true }, false)).toBe(true);
+    expect(shouldOpenPath("cmdClick", { metaKey: true, ctrlKey: false }, false)).toBe(false);
   });
 });
