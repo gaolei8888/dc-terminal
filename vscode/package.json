@@ -9,6 +9,14 @@
   "engines": {
     "vscode": "^1.95.0"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "restrictedConfigurations": [
+        "dct.path"
+      ]
+    }
+  },
   "extensionKind": [
     "ui"
   ],
@@ -41,6 +49,7 @@
         "dct.path": {
           "type": "string",
           "default": "",
+          "scope": "machine",
           "markdownDescription": "Path to the `dct` executable. Empty: try `~/.local/bin/dct`, `~/.cargo/bin/dct`, then `PATH`."
         }
       }

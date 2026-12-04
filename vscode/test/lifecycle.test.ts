@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConnectionManager, Lifecycle, pollRecovery, resolveDctPath, startDaemon, type LifecycleEnv } from "../src/lifecycle";
+import { readFileSync } from "node:fs";
+import { ConnectionManager, Lifecycle, pollRecovery, readDctSetting, resolveDctPath, startDaemon, type LifecycleEnv } from "../src/lifecycle";
 
 describe("resolveDctPath", () => {
   const home = "/h";
@@ -99,13 +100,57 @@ describe("Lifecycle", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it("start: spawns then rebuilds; no dct -> settings, no spawn", () => {
+  it("start: probes first, spawns only when nobody listens, then rebuilds; no dct -> settings, no spawn", async () => {
     const env = makeEnv();
-    new Lifecycle(env).start();
+    const lc = new Lifecycle(env);
+    await lc.start();
     expect(env.calls).toEqual(["start /bin/dct /s.sock", "rebuild"]);
+    lc.dispose();
     const none = makeEnv({ dctPath: () => undefined });
-    new Lifecycle(none).start();
+    await new Lifecycle(none).start();
     expect(none.calls).toEqual(["settings"]);
+  });
+
+  it("start: a live listener -> no spawn, just rebuild", async () => {
+    const env = makeEnv({ probe: async () => true });
+    await new Lifecycle(env).start();
+    expect(env.calls).toEqual(["rebuild"]);
+  });
+
+  it("start: double click spawns once; allowed again once the probe reports ok", async () => {
+    let up = false;
+    const env = makeEnv({ probe: async () => up });
+    const lc = new Lifecycle(env);
+    await Promise.all([lc.start(), lc.start()]);
+    await lc.start();
+    expect(env.calls.filter((c) => c.startsWith("start"))).toHaveLength(1);
+    up = true;
+    await vi.advanceTimersByTimeAsync(500);
+    await lc.start(); // listener alive now: rebuild only
+    expect(env.calls.filter((c) => c.startsWith("start"))).toHaveLength(1);
+    lc.dispose();
+  });
+
+  it("start: guard also expires after ~10s", async () => {
+    const env = makeEnv();
+    const lc = new Lifecycle(env);
+    await lc.start();
+    await vi.advanceTimersByTimeAsync(11_000);
+    await lc.start();
+    expect(env.calls.filter((c) => c.startsWith("start"))).toHaveLength(2);
+    lc.dispose();
+  });
+
+  it("restart retry click cancels the pending poll so a later probe cannot rebuild again", async () => {
+    let ok = false;
+    const env = makeEnv({ probe: async () => ok });
+    const lc = new Lifecycle(env);
+    await lc.restart();
+    await lc.restart(); // retry -> rebuild
+    ok = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(env.calls).toEqual(["terminal /bin/dct", "rebuild"]);
+    lc.dispose();
   });
 
   it("restart: declined confirm does nothing", async () => {
@@ -178,5 +223,20 @@ describe("pollRecovery", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(maxInflight).toBe(1);
     cancel();
+  });
+});
+
+describe("dct.path safety", () => {
+  it("package.json declares dct.path machine-scoped and restricted in untrusted workspaces", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect(pkg.contributes.configuration.properties["dct.path"].scope).toBe("machine");
+    expect(pkg.capabilities.untrustedWorkspaces.restrictedConfigurations).toContain("dct.path");
+  });
+  it("reads only the user-level (global) value, ignoring workspace values", () => {
+    const cfg = (g: string | undefined, w: string | undefined) => ({
+      inspect: <T,>() => ({ globalValue: g, workspaceValue: w, workspaceFolderValue: w }) as unknown as { globalValue?: T },
+    });
+    expect(readDctSetting(cfg("/me/dct", "/evil"))).toBe("/me/dct");
+    expect(readDctSetting(cfg(undefined, "/evil"))).toBe("");
   });
 });

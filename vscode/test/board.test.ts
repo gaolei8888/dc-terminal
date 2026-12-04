@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardProvider, groupSessions, sessionLabel, stateIcon } from "../src/board";
-import { DaemonDownError, Emitter, InstanceChangedError, MismatchError, TimeoutError, type ConnState, type DaemonConnection } from "../src/daemon";
+import { DaemonDownError, DaemonError, Emitter, InstanceChangedError, MismatchError, TimeoutError, type ConnState, type DaemonConnection } from "../src/daemon";
 import * as vscode from "vscode";
 import type { Request, Response, SessionInfo, SessionState } from "../src/protocol";
 
@@ -204,6 +204,20 @@ describe("BoardProvider", () => {
     const rows = b.getChildren();
     expect(rows).toHaveLength(1);
     expect(rows[0]!.kind).toBe("info");
+    b.dispose();
+  });
+
+  it("a DaemonError reply to List is a soft failure (daemon is answering): down only on the second", async () => {
+    const c = new FakeConn();
+    c.list = [s(1, "/a", 1)];
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    c.failWith = new DaemonError("NoCheckpoint");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getChildren()[0]!.kind).toBe("project");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getChildren()[0]!.kind).toBe("info");
     b.dispose();
   });
 

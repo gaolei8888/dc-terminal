@@ -79,6 +79,10 @@ export const settings: Record<string, unknown> = {};
 export const workspace = {
   workspaceFolders: undefined as { uri: Uri }[] | undefined,
   getConfiguration: (section: string) => ({
+    inspect: <T>(key: string): { globalValue?: T; workspaceValue?: T } => ({
+      globalValue: settings[`${section}.${key}`] as T | undefined,
+      workspaceValue: settings[`${section}.${key}.workspace`] as T | undefined,
+    }),
     get: <T>(key: string, fallback?: T): T | undefined => (settings[`${section}.${key}`] as T | undefined) ?? fallback,
   }),
 };

@@ -6,7 +6,7 @@ import { BoardProvider, sessionLabel, type Node } from "./board";
 import { newSession, openDiffFile, runAction, type CommandEnv } from "./commands";
 import { DaemonConnection, defaultSocketPath } from "./daemon";
 import { t } from "./i18n";
-import { ConnectionManager, Lifecycle, modalConfirm, probeFresh, resolveDctPath, terminalLauncher } from "./lifecycle";
+import { ConnectionManager, Lifecycle, modalConfirm, probeFresh, readDctSetting, resolveDctPath, terminalLauncher } from "./lifecycle";
 import { SessionPanel } from "./sessionPanel";
 
 const COMMAND_IDS = [
@@ -29,7 +29,7 @@ function activateUnsupported(context: vscode.ExtensionContext): void {
 }
 
 function currentDctPath(): string | undefined {
-  const setting = vscode.workspace.getConfiguration("dct").get<string>("path", "");
+  const setting = readDctSetting(vscode.workspace.getConfiguration("dct"));
   return resolveDctPath(setting, existsSync, os.homedir(), process.env["PATH"] ?? "");
 }
 
@@ -87,7 +87,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (target === undefined) return;
       if (SessionPanel.open(target) === undefined) board.refresh();
     }),
-    vscode.commands.registerCommand("dct.startDaemon", () => lifecycle.start()),
+    vscode.commands.registerCommand("dct.startDaemon", () => void lifecycle.start()),
     vscode.commands.registerCommand("dct.restartDaemon", () => lifecycle.restart()),
     vscode.commands.registerCommand("dct.openSettings", () =>
       vscode.commands.executeCommand("workbench.action.openSettings", "dct.path"),

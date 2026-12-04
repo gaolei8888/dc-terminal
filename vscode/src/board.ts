@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { AskingNotifier, sessionLabel, showAsking, type OpenTarget } from "./asking";
-import { InstanceChangedError, MismatchError, TimeoutError, type DaemonConnection } from "./daemon";
+import { DaemonError, InstanceChangedError, MismatchError, TimeoutError, type DaemonConnection } from "./daemon";
 import { t } from "./i18n";
 import type { FileStat, SessionInfo, SessionState } from "./protocol";
 
@@ -186,7 +186,8 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
         this.status = "mismatch";
         this.sessions = [];
       } else {
-        this.fail(error instanceof TimeoutError);
+        // DaemonError = 守护进程在答话，只是答了个错：和超时一样算软失败。
+        this.fail(error instanceof TimeoutError || error instanceof DaemonError);
       }
     } finally {
       if (gen === this.generation) this.polling = false;

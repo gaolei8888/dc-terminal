@@ -155,30 +155,57 @@ export interface LifecycleEnv {
   openSettings(): void;
   showError(message: string): void;
   start?: (dct: string, socket: string, onError: (e: Error) => void) => void;
-  /** 探一次：新连接 Hello 成功 = true。 */
+  /** 探一次：新连接 Hello 成功 = true（= 有守护进程在听）。 */
   probe(): Promise<boolean>;
 }
 
 export class Lifecycle {
   private cancelPoll: (() => void) | undefined;
+  private cancelStart: (() => void) | undefined;
+  private starting = false;
   private restartLaunched = false;
 
   constructor(private readonly env: LifecycleEnv) {}
 
-  /** 看板「没运行」那一行。 */
-  start(): void {
+  /**
+   * 看板「没运行」那一行。⛔ 守护进程没有单实例保护（再起一个会抢走 socket，旧的会话全失联）：
+   * 先探一下，有人在听就不起，只换新连接。`starting` 防连点：探到 ok 或 10s 内重复点击无效。
+   */
+  async start(): Promise<void> {
+    if (this.starting) return;
     const dct = this.env.dctPath();
     if (dct === undefined) {
       this.env.openSettings();
       return;
     }
+    this.starting = true;
+    let alive = false;
+    try {
+      alive = await this.env.probe();
+    } catch {
+      alive = false;
+    }
+    if (alive) {
+      this.starting = false;
+      this.env.rebuild();
+      return;
+    }
     (this.env.start ?? startDaemon)(dct, this.env.socket, (e) => this.env.showError(t("startFailed", e.message)));
     this.env.rebuild();
+    const done = (): void => {
+      this.starting = false;
+      this.cancelStart = undefined;
+    };
+    this.cancelStart = pollRecovery(this.env.probe, done, done, 500, 10_000);
   }
 
   /** 看板「版本对不上」那一行。已经发起过重启 = 再点一次就是「重试」：直接换新连接。 */
   async restart(): Promise<void> {
     if (this.restartLaunched) {
+      // 重试：先停掉还在等的轮询，免得它之后又重建一次、关掉用户刚重开的页面。
+      this.cancelPoll?.();
+      this.cancelPoll = undefined;
+      this.restartLaunched = false;
       this.env.rebuild();
       return;
     }
@@ -207,7 +234,16 @@ export class Lifecycle {
 
   dispose(): void {
     this.cancelPoll?.();
+    this.cancelStart?.();
   }
+}
+
+/** `dct.path` 只认用户级（global）的值：工作区里的 .vscode/settings.json 来自别人的仓库，不能决定执行什么。 */
+export function readDctSetting(cfg: {
+  inspect<T>(key: string): { globalValue?: T } | undefined;
+}): string {
+  const v = cfg.inspect<string>("path")?.globalValue;
+  return typeof v === "string" ? v : "";
 }
 
 /** 真 VS Code 环境下的 `LifecycleEnv` 零件。 */
