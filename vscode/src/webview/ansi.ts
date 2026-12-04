@@ -29,13 +29,17 @@ function sgr(span: ScreenSpan): string {
   return `${ESC}${parts.join(";")}m`;
 }
 
-export function screenToAnsi(s: ScreenLike): string {
+/**
+ * `rows` = xterm 现在的行数。⛔ 每一行自己已经 2K 清过；只有画的行数比终端少时才在下面补 CUP + ED。
+ * 行数相等时 CUP 到 rows+1 会被 xterm 夹到最后一行，ED 就把刚画好的最后一行擦掉。
+ */
+export function screenToAnsi(s: ScreenLike, rows: number): string {
   let out = "";
   s.lines.forEach((line, r) => {
     out += `${ESC}${r + 1};1H${ESC}0m${ESC}2K`;
     for (const span of line) out += sgr(span) + span.text;
   });
-  out += `${ESC}${s.lines.length + 1};1H${ESC}0m${ESC}J`;
+  if (s.lines.length < rows) out += `${ESC}${s.lines.length + 1};1H${ESC}0m${ESC}J`;
   out += `${ESC}${s.cursor[0] + 1};${s.cursor[1] + 1}H`;
   out += s.cursor_hidden ? `${ESC}?25l` : `${ESC}?25h`;
   return out;

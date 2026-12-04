@@ -322,7 +322,8 @@ export class SessionPanel {
     // 多出来的行会被 CUP 夹到最后一行上互相覆盖——先截掉。
     const rows = this.size?.rows;
     const lines = rows !== undefined && s.lines.length > rows ? s.lines.slice(0, rows) : s.lines;
-    const ansi = screenToAnsi({ lines, cursor: s.cursor, cursor_hidden: s.cursor_hidden });
+    // 还不知道页面行数（没收到 ready）：不补尾部清屏，免得擦掉最后一行。
+    const ansi = screenToAnsi({ lines, cursor: s.cursor, cursor_hidden: s.cursor_hidden }, rows ?? lines.length);
     if (ansi === this.lastAnsi) return;
     this.lastAnsi = ansi;
     this.post({ type: "screen", ansi });

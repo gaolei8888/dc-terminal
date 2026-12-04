@@ -13,8 +13,8 @@ const span = (text: string, style: Partial<ScreenStyle> = {}): ScreenSpan => ({
   text,
   style: { ...plain, ...style },
 });
-const render = (lines: ScreenSpan[][], cursor: [number, number] = [0, 0], hidden = false) =>
-  screenToAnsi({ lines, cursor, cursor_hidden: hidden });
+const render = (lines: ScreenSpan[][], cursor: [number, number] = [0, 0], hidden = false, rows = 24) =>
+  screenToAnsi({ lines, cursor, cursor_hidden: hidden }, rows);
 
 describe("screenToAnsi", () => {
   it("emits plain text with a bare reset and no color codes", () => {
@@ -72,6 +72,12 @@ describe("screenToAnsi", () => {
     expect(out).toContain("b\x1b[3;1H\x1b[0m\x1b[J");
   });
 
+  it("a screen as tall as the terminal emits no trailing erase (it would wipe the last row)", () => {
+    const out = render([[span("a")], [span("b")]], [0, 0], false, 2);
+    expect(out).not.toContain("\x1b[J");
+    expect(out).not.toContain("\x1b[3;1H");
+  });
+
   it("empty lines still clears below and places cursor", () => {
     expect(render([], [0, 0], false)).toBe("\x1b[1;1H\x1b[0m\x1b[J\x1b[1;1H\x1b[?25h");
   });
@@ -79,5 +85,28 @@ describe("screenToAnsi", () => {
   it("places a zero-based cursor one-based, hidden or shown", () => {
     expect(render([[span("a")]], [4, 7], true).endsWith("\x1b[5;8H\x1b[?25l")).toBe(true);
     expect(render([[span("a")]], [4, 7], false).endsWith("\x1b[5;8H\x1b[?25h")).toBe(true);
+  });
+});
+
+describe("screenToAnsi through a real (headless) xterm", () => {
+  const feed = async (rows: number, ansi: string, before = ""): Promise<string[]> => {
+    const { Terminal } = await import("@xterm/headless");
+    const term = new Terminal({ rows, cols: 10, allowProposedApi: true, scrollback: 0 });
+    await new Promise<void>((r) => term.write(before + ansi, r));
+    const buf = term.buffer.active;
+    const out: string[] = [];
+    for (let y = 0; y < rows; y++) out.push(buf.getLine(y)?.translateToString(true) ?? "");
+    term.dispose();
+    return out;
+  };
+
+  it("keeps the bottom row when the screen fills the terminal", async () => {
+    const out = await feed(3, screenToAnsi({ lines: [[span("one")], [span("two")], [span("three")]], cursor: [0, 0] }, 3));
+    expect(out).toEqual(["one", "two", "three"]);
+  });
+
+  it("still clears leftover rows below a shorter screen", async () => {
+    const out = await feed(3, screenToAnsi({ lines: [[span("a")]], cursor: [0, 0] }, 3), "x\r\ny\r\nz");
+    expect(out).toEqual(["a", "", ""]);
   });
 });
