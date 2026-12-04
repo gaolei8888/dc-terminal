@@ -22,6 +22,9 @@
 - 只显示本机会话：`SessionInfo.machine` 非空的行丢掉。
 - 界面文字中文为主、英文随 `vscode.env.language` 切换；所有用户可见文案放在 `src/i18n.ts` 一处。
 - dct 提交不加 Co-Authored-By。
+- `Diff` 会在用户项目里跑 `git add -N .`：**只在用户点「看改动」时调一次，绝不轮询**（dc_desktop 2026-11-19 计划核实过）。
+- 任何一次请求读超时 → 丢掉这条连接、下次重连；不能在同一条连接上继续读，否则后面的回答会串位。
+- 参考实现（只读参考，不依赖）：`/Users/lei/Documents/work/dc/dc_desktop/apps/desktop/src/dct/client.ts` 与 `fake-daemon.ts`——同协议的 TS 客户端和假守护进程；用户 2026-12-04 定：插件放在 dct 仓库自己写一份，不跟 dc_desktop 共用包。
 - `dct` 可执行文件路径：设置 `dct.path`；空则依次试 `~/.local/bin/dct`、`~/.cargo/bin/dct`、`PATH` 里的 `dct`。
 
 ## 协议速查（从 `src/proto.rs`、`src/session.rs`、`src/pty.rs` 抄来，serde 外部标签）
@@ -91,7 +94,7 @@ test("screen response decodes", () => {
   - `DaemonConnection.state(): ConnState`
   - `defaultSocketPath(): string` = `~/.dct/daemon.sock`。
 
-  行为：懒连接；连上先 `Hello`（不等于 28 → `mismatch`，之后所有 `call` 立即 reject `MismatchError`）、再 `Instance` 记下 id。一问一答串行（内部队列）。断线后下一次 `call` 重连并重问 `Instance`；与记下的不同 → 发 `onInstanceChanged`，本次 reject `InstanceChangedError`，记下新 id。连不上 → `down`，reject `DaemonDownError`，重连退避 250ms 起翻倍到 2s 封顶。`{"Error":...}` 回答 reject `DaemonError(code)`。默认超时 5s。
+  行为：懒连接；连上先 `Hello`（不等于 28 → `mismatch`，之后所有 `call` 立即 reject `MismatchError`）、再 `Instance` 记下 id。一问一答串行（内部队列）。断线后下一次 `call` 重连并重问 `Instance`；与记下的不同 → 发 `onInstanceChanged`，本次 reject `InstanceChangedError`，记下新 id。连不上 → `down`，reject `DaemonDownError`，重连退避 250ms 起翻倍到 2s 封顶。`{"Error":...}` 回答 reject `DaemonError(code)`。默认超时 5s；超时后销毁 socket，pending 全部 reject，下一次 `call` 重连（不在旧连接上继续读）。
 
 - [ ] **Step 1: 写失败的测试**（`fakeDaemon.ts` 在临时目录起一个 unix socket 服务，按脚本回答；可以中途关掉、换实例号重开）
 
@@ -101,6 +104,7 @@ test("calls are serialized in order", async () => { /* 3 concurrent calls get th
 test("instance change after reconnect is reported and the call is refused", async () => { /* restart fake with Instance id 8 → onInstanceChanged fires once, call rejects InstanceChangedError, next call ok */ });
 test("down daemon rejects with DaemonDownError and backs off", async () => {});
 test("Error responses reject with the code", async () => {});
+test("a timed-out call drops the connection so the late answer is never read as the next reply", async () => { /* fake delays answer to call A past timeout, then answers; call B must get its own answer */ });
 ```
 
 - [ ] **Step 2:** `npx vitest run test/daemon.test.ts` → FAIL。
