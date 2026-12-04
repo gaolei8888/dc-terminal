@@ -1,0 +1,205 @@
+{
+  "name": "dct",
+  "displayName": "dct",
+  "description": "dct sessions board and session panels inside VS Code",
+  "version": "0.0.1",
+  "publisher": "dataclue",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "restrictedConfigurations": [
+        "dct.path"
+      ]
+    }
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "main": "dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "dct",
+          "title": "dct",
+          "icon": "media/dct.svg"
+        }
+      ]
+    },
+    "views": {
+      "dct": [
+        {
+          "id": "dct.board",
+          "name": "dct"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "dct",
+      "properties": {
+        "dct.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Path to the `dct` executable. Empty: try `~/.local/bin/dct`, `~/.cargo/bin/dct`, then `PATH`."
+        },
+        "dct.openPathOn": {
+          "type": "string",
+          "enum": ["cmdClick", "click"],
+          "enumDescriptions": [
+            "Cmd+click (macOS) or Ctrl+click (elsewhere) opens a file path in a session page, like the integrated terminal. A plain click only selects. / 按住 Cmd（macOS）或 Ctrl（其他系统）点击才打开会话页里的文件路径，同集成终端；普通点击只做选择。",
+            "A plain click opens a file path. / 普通点击就打开文件路径。"
+          ],
+          "default": "cmdClick",
+          "markdownDescription": "How to open a file path shown in a dct session page. `cmdClick`: hold Cmd (macOS) or Ctrl (elsewhere) and click, like the integrated terminal; a plain click only selects text. `click`: a plain click opens it. / 点会话页里的文件路径时怎么打开。`cmdClick`：按住 Cmd（macOS）或 Ctrl（其他系统）再点，同集成终端，普通点击只选文字；`click`：普通点击就打开。"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "dct.startDaemon",
+        "title": "dct: Start Daemon"
+      },
+      {
+        "command": "dct.restartDaemon",
+        "title": "dct: Restart Daemon"
+      },
+      {
+        "command": "dct.openSettings",
+        "title": "dct: Open dct.path Setting"
+      },
+      {
+        "command": "dct.open",
+        "title": "dct: Open Session",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "dct.refresh",
+        "title": "dct: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "dct.newSession",
+        "title": "dct: New Session",
+        "icon": "$(add)"
+      },
+      {
+        "command": "dct.stop",
+        "title": "dct: Stop Session",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "dct.undo",
+        "title": "dct: Undo (Roll Back to Checkpoint)",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "dct.diff",
+        "title": "dct: Show Changes",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "dct.kill",
+        "title": "dct: End Session",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "dct.openDiffFile",
+        "title": "dct: Open Changed File"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "dct.newSession",
+          "when": "view == dct.board",
+          "group": "navigation@0"
+        },
+        {
+          "command": "dct.refresh",
+          "when": "view == dct.board",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "dct.open",
+          "when": "view == dct.board && viewItem =~ /^session\\./",
+          "group": "inline"
+        },
+        {
+          "command": "dct.stop",
+          "when": "view == dct.board && viewItem =~ /^session\\./",
+          "group": "1_session@1"
+        },
+        {
+          "command": "dct.undo",
+          "when": "view == dct.board && viewItem == session.agent",
+          "group": "1_session@2"
+        },
+        {
+          "command": "dct.diff",
+          "when": "view == dct.board && viewItem == session.agent",
+          "group": "1_session@3"
+        },
+        {
+          "command": "dct.kill",
+          "when": "view == dct.board && viewItem =~ /^session\\./",
+          "group": "9_danger@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "dct.stop",
+          "when": "false"
+        },
+        {
+          "command": "dct.kill",
+          "when": "false"
+        },
+        {
+          "command": "dct.undo",
+          "when": "false"
+        },
+        {
+          "command": "dct.diff",
+          "when": "false"
+        },
+        {
+          "command": "dct.openDiffFile",
+          "when": "false"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "package": "node scripts/package.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "4.1.1",
+    "@xterm/headless": "5.5.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

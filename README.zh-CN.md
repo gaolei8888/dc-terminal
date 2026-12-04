@@ -980,6 +980,13 @@ cargo test --test mesh_e2e -- --ignored --nocapture
 怎么起、有哪些环境变量、放进容器之后哪些地方会变差，都在
 [`container/README.md`](container/README.md) 里。
 
+## VS Code 里的 dct
+
+不想离开编辑器的人：[`vscode/`](vscode/README.md) 是一个 VS Code 插件，侧栏放看板，点一个会话就在编辑器
+标签里打开，能打字、复制、贴文字和图片、点路径跳到文件。它跟你本机的守护进程说话，会话不会因为关掉
+VS Code 而停。第一步只管本机的会话（macOS，Linux 尽力），不含 Windows、多电脑、设置和配对；
+怎么装、键怎么分、验收清单都在 [`vscode/README.md`](vscode/README.md)。
+
 ---
 
 ## 配色

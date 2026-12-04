@@ -14,3 +14,9 @@ container/vendor/node_modules/
 
 # Qwen Code scratch
 .qwen/
+
+# VS Code 插件
+vscode/node_modules/
+vscode/dist/
+vscode/*.vsix
+vscode/LICENSE
