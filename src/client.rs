@@ -388,6 +388,16 @@ mod instance_tests {
     use super::*;
     use std::sync::Arc;
 
+    /// 让上一个后台「走掉」：进程内的后台线程停不下来，就把它的 socket
+    /// 和那把「socket 归我」的锁一起从路径上拿走——在下一个后台看来，
+    /// 这跟上一个进程退出了是一回事（见 `sys::ipc::bind_private`）。
+    fn forget_daemon(sock: &Path) {
+        std::fs::remove_file(sock).unwrap();
+        let mut lock = sock.as_os_str().to_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
+    }
+
     fn start_daemon(sock: &Path) {
         let (s, m) = (
             sock.to_path_buf(),
@@ -421,7 +431,7 @@ mod instance_tests {
         assert!(!c.take_new_daemon());
 
         // 换一个后台占住同一个 socket，再断一次。
-        std::fs::remove_file(&sock).unwrap();
+        forget_daemon(&sock);
         start_daemon(&sock);
         c.conn = None;
         assert!(c.call(Request::List).is_err(), "新后台上的第一句不能发出去");
@@ -485,7 +495,7 @@ mod instance_tests {
         let sock = home.path().join("d.sock");
         start_daemon(&sock);
         let mut c = Client::connect(&sock).unwrap();
-        std::fs::remove_file(&sock).unwrap();
+        forget_daemon(&sock);
         start_daemon(&sock);
         c.conn = None;
         assert!(matches!(c.call(Request::List), Ok(Response::Sessions(_))));
