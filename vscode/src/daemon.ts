@@ -164,6 +164,24 @@ export class DaemonConnection {
     return this.current;
   }
 
+  /** 这条连接认定的守护进程开机编号。`undefined` = 还没握过手也没被指定过；`null` = 问了没答上。 */
+  currentInstance(): number | null | undefined {
+    return this.instance;
+  }
+
+  /**
+   * 指定「这条连接接下来的请求只能发给开机编号是 `id` 的守护进程」。
+   * 会话号是从别的连接（看板）拿来的，那份列表属于某个实例；新连接第一次握手时没有可比的，
+   * 不指定就会把旧会话号发进刚重启的守护进程。和现有的一样 → 什么都不做；
+   * 不一样 → 记下 `id` 并丢掉现有的 socket，下一次请求重新握手、比对，不符就照常
+   * 发 `onInstanceChanged` 并拒绝那次请求。
+   */
+  expectInstance(id: number | null): void {
+    if (this.instance === id) return;
+    this.instance = id;
+    this.drop(this.live, new DaemonDownError("dct connection re-checked"));
+  }
+
   call(req: Request, timeoutMs: number = this.timeoutMs): Promise<Response> {
     return new Promise<Response>((resolve, reject) => {
       this.queue.push({ req, timeoutMs, resolve, reject });

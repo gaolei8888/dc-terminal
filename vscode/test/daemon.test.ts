@@ -280,3 +280,34 @@ describe("DaemonConnection", () => {
     expect(daemon.accepted()).toBe(1);
   });
 });
+
+describe("DaemonConnection instance baseline", () => {
+  test("a fresh connection seeded with an old instance refuses its first call to a restarted daemon", async () => {
+    const daemon = await fake({ instance: 8 });
+    const conn = connect(daemon.socketPath);
+    let fired = 0;
+    conn.onInstanceChanged.event(() => {
+      fired += 1;
+    });
+    expect(conn.currentInstance()).toBeUndefined();
+    conn.expectInstance(7);
+    expect(conn.currentInstance()).toBe(7);
+    await expect(conn.call({ Input: { id: 3, text: "x" } })).rejects.toBeInstanceOf(InstanceChangedError);
+    expect(fired).toBe(1);
+    expect(daemon.received).toEqual(["Hello", "Instance"]);
+    expect(conn.currentInstance()).toBe(8);
+  });
+
+  test("re-seeding a live connection forces a fresh handshake before the next call", async () => {
+    const daemon = await fake({ instance: 8 });
+    const conn = connect(daemon.socketPath);
+    await conn.call("List");
+    conn.expectInstance(8); // 一样：什么都不做
+    await conn.call("List");
+    expect(daemon.accepted()).toBe(1);
+    conn.expectInstance(7); // 不一样：丢掉现有连接，下次重新握手、比对
+    await expect(conn.call("List")).rejects.toBeInstanceOf(InstanceChangedError);
+    expect(daemon.accepted()).toBe(2);
+    expect(daemon.received.slice(-2)).toEqual(["Hello", "Instance"]);
+  });
+});

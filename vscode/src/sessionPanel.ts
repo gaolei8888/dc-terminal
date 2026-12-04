@@ -4,9 +4,13 @@
 //    监听器里**同步**停掉每个轮询器、关掉每个页面，之后任何一条带旧会话号的
 //    `Screen`/`Input` 都不能再发；后续动作（提示、看板刷新）放到下一拍——
 //    监听器里同步发的请求会被连接的队列冲掉。
+// ⛔ 会话号只在拿到它的那个守护进程实例里有意义（守护进程每次开机会话号从 1 重新数）。
+//    每个页面绑定看板那份 `List` 的实例；共用连接的基准实例必须和它一致，否则不开。
+//    看板那条连接先发现重启时也要关掉所有页面（`watchRestarts`）。
 // ⛔ 字节只来自 xterm `onData`，原样走 `Input`；这里没有按键翻译表。
 
 import * as vscode from "vscode";
+import type { OpenTarget } from "./asking";
 import { DaemonError } from "./daemon";
 import { t } from "./i18n";
 import type { MouseForward, Request, Response, ScreenResp, ScrollState } from "./protocol";
@@ -15,10 +19,17 @@ import type { ToHost, ToWebview } from "./webview/messages";
 import { WHEEL_ROWS } from "./webview/wheel";
 
 /** 会话页用到的连接能力（`DaemonConnection` 满足它；测试里换假的）。 */
-export interface PanelConnection {
-  call(req: Request): Promise<Response>;
+export interface RestartSource {
   readonly onInstanceChanged: { event(listener: () => void): { dispose(): void } };
 }
+
+export interface PanelConnection extends RestartSource {
+  call(req: Request): Promise<Response>;
+  currentInstance(): number | null | undefined;
+  expectInstance(id: number | null): void;
+}
+
+export type { OpenTarget };
 
 /** 守护进程说这个会话已经没了：`SessionEnded` / `NoSuchSession`（带不带内容都算）。 */
 export function isSessionGone(error: unknown): boolean {
@@ -172,8 +183,16 @@ export class SessionPanel {
     SessionPanel.subscription?.dispose();
     SessionPanel.closeAll();
     SessionPanel.conn = conn;
-    SessionPanel.subscription = conn.onInstanceChanged.event(() => {
-      // 同步：停轮询、关页面。之后的一切放到下一拍。
+    SessionPanel.subscription = SessionPanel.watchRestarts(conn);
+  }
+
+  /**
+   * 别的连接（看板那条）发现守护进程重启过，也关掉所有页面。返回的订阅由调用方 dispose。
+   * 共用连接自己的订阅由 `useConnection` 管。
+   */
+  static watchRestarts(source: RestartSource): { dispose(): void } {
+    return source.onInstanceChanged.event(() => {
+      // 同步：停轮询、关页面。之后的一切放到下一拍（多个来源同一拍触发只做一次）。
       SessionPanel.closedSinceFollowUp += SessionPanel.closeAll();
       if (SessionPanel.followUpQueued) return;
       SessionPanel.followUpQueued = true;
@@ -193,18 +212,30 @@ export class SessionPanel {
     return all.length;
   }
 
-  /** 同一个 id 已开就把它拿到前面，不开第二个。 */
-  static open(id: number, label: string): SessionPanel {
-    const existing = SessionPanel.panels.get(id);
-    if (existing !== undefined) {
-      existing.panel.reveal();
-      return existing;
-    }
+  /**
+   * 同一个 id（同一实例）已开就把它拿到前面，不开第二个。
+   *
+   * 打不开（返回 `undefined`）：还开着的页面绑定的实例和 `target.instance` 不一致——
+   * 两份里有一份是旧的，看不出是哪份。这时探一下共用连接（不带会话号的 `Hello`），
+   * 守护进程真重启过的话它会发现、关掉旧页面；调用方刷新看板后用户再点一次即可。
+   * 没有开着的页面时，直接把共用连接的基准设成 `target.instance`（见 `expectInstance`）。
+   */
+  static open(target: OpenTarget): SessionPanel | undefined {
     const conn = SessionPanel.conn;
     const extensionUri = SessionPanel.extensionUri;
     if (conn === undefined || extensionUri === undefined) throw new Error("SessionPanel used before setup");
-    const panel = new SessionPanel(id, label, conn, extensionUri);
-    SessionPanel.panels.set(id, panel);
+    const existing = SessionPanel.panels.get(target.id);
+    if (existing !== undefined && existing.instance === target.instance) {
+      existing.panel.reveal();
+      return existing;
+    }
+    if (SessionPanel.panels.size > 0 && conn.currentInstance() !== target.instance) {
+      void conn.call("Hello").catch(() => undefined);
+      return undefined;
+    }
+    conn.expectInstance(target.instance);
+    const panel = new SessionPanel(target.id, target.instance, target.label, conn, extensionUri);
+    SessionPanel.panels.set(target.id, panel);
     return panel;
   }
 
@@ -220,6 +251,8 @@ export class SessionPanel {
 
   private constructor(
     readonly id: number,
+    /** 这个会话号来自的守护进程实例。 */
+    readonly instance: number | null,
     label: string,
     private readonly conn: PanelConnection,
     extensionUri: vscode.Uri,
@@ -291,6 +324,8 @@ export class SessionPanel {
   /** 发一条不需要回答内容的请求；失败（会话没了、连接断了）都不弹框，下一帧的 `Screen` 自会说明。 */
   private send(req: Request): void {
     if (this.disposed || this.ended) return;
+    // 双保险：连接认定的实例一变，监听器已同步关掉本页；这里再挡一次。
+    if (this.conn.currentInstance() !== this.instance) return;
     void this.conn.call(req).catch(() => undefined);
   }
 
@@ -313,7 +348,8 @@ export class SessionPanel {
           this.post({ type: "ended", text: t("sessionEnded") });
           // 结束前最后一帧还要画出来。
           void this.fetchScreen().then((s) => this.draw(s), () => undefined);
-        } else {
+        } else if (this.panel.visible) {
+          // 之前那次加载迟到的 ready 可能在页面已隐藏后才到：看不见就不开轮询。
           this.poller.start();
         }
         return;

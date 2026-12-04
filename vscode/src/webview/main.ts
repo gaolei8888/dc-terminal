@@ -45,6 +45,9 @@ fit.fit();
 
 post({ type: "ready", rows: term.rows, cols: term.cols });
 term.onResize(({ rows, cols }) => post({ type: "resize", rows, cols }));
+// 字体可能在第一次 fit 之后才加载好：格子大小变了但容器没变，ResizeObserver 不会触发。
+// 加载完再算一次；行列变了 onResize 会告诉主进程。
+void document.fonts.ready.then(() => fit.fit());
 term.onData((data) => post({ type: "input", data }));
 
 // 页面大小变了 → 重新算行列（一帧里只算一次）。

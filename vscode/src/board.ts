@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { AskingNotifier, sessionLabel, showAsking } from "./asking";
+import { AskingNotifier, sessionLabel, showAsking, type OpenTarget } from "./asking";
 import { InstanceChangedError, MismatchError, TimeoutError, type DaemonConnection } from "./daemon";
 import { t } from "./i18n";
 import type { SessionInfo, SessionState } from "./protocol";
@@ -40,7 +40,8 @@ export function stateIcon(s: SessionState): string {
 export type Node =
   | { kind: "info"; text: string }
   | { kind: "project"; dir: string; sessions: SessionInfo[] }
-  | { kind: "session"; session: SessionInfo };
+  /** `instance`：这一行来自的 `List` 是在哪个守护进程实例上拿到的。 */
+  | { kind: "session"; session: SessionInfo; instance: number | null };
 
 type Status = "ok" | "down" | "mismatch";
 
@@ -53,6 +54,8 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
   readonly onDidChangeTreeData = this.changed.event;
 
   private sessions: SessionInfo[] = [];
+  /** `sessions` 是在哪个守护进程实例上拿到的。 */
+  private instance: number | null = null;
   private status: Status | undefined;
   private notifier = new AskingNotifier();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -91,10 +94,6 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     void this.poll();
   }
 
-  /** 上一次 `List` 里的这个会话（给会话页起标题用）。 */
-  session(id: number): SessionInfo | undefined {
-    return this.sessions.find((s) => s.id === id);
-  }
 
   dispose(): void {
     this.disposed = true;
@@ -120,6 +119,7 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
 
   private teardown(): void {
     this.sessions = [];
+    this.instance = null;
     this.status = undefined;
     this.failures = 0;
     this.notifier = new AskingNotifier();
@@ -137,7 +137,9 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
         this.failures = 0;
         this.status = "ok";
         this.sessions = resp.Sessions.filter((s) => s.machine === undefined || s.machine === "");
-        showAsking(this.sessions, this.notifier.update(this.sessions));
+        // 回答刚到、还在同一个微任务里：连接认定的实例就是答这条 List 的那个。
+        this.instance = this.conn.currentInstance() ?? null;
+        showAsking(this.sessions, this.notifier.update(this.sessions), this.instance);
       } else {
         // 答的不是会话列表：当一次失败，和超时一样连续两次才显示「没运行」。
         this.fail(true);
@@ -174,7 +176,9 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
       if (this.status === "ok" && this.sessions.length === 0) return [{ kind: "info", text: t("noSessions") }];
       return groupSessions(this.sessions).map((g) => ({ kind: "project", dir: g.dir, sessions: g.sessions }));
     }
-    if (node.kind === "project") return node.sessions.map((session) => ({ kind: "session", session }));
+    if (node.kind === "project") {
+      return node.sessions.map((session) => ({ kind: "session", session, instance: this.instance }));
+    }
     return [];
   }
 
@@ -197,7 +201,8 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     item.description = s.activity;
     item.iconPath = new vscode.ThemeIcon(stateIcon(s.state));
     item.contextValue = s.is_agent ? "session.agent" : "session.shell";
-    item.command = { command: "dct.open", title: t("open"), arguments: [s.id] };
+    const target: OpenTarget = { id: s.id, label: sessionLabel(s), instance: node.instance };
+    item.command = { command: "dct.open", title: t("open"), arguments: [target] };
     return item;
   }
 }

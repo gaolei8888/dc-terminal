@@ -2,6 +2,14 @@ import * as vscode from "vscode";
 import { t } from "./i18n";
 import type { SessionInfo } from "./protocol";
 
+/** `dct.open` 的参数：会话号只在拿到它的那个守护进程实例里有意义。 */
+export interface OpenTarget {
+  id: number;
+  label: string;
+  /** 会话号来自的那份 `List` 是在哪个开机编号上拿到的。 */
+  instance: number | null;
+}
+
 export function sessionLabel(s: SessionInfo): string {
   return s.tag !== undefined && s.tag !== "" ? s.tag : s.profile;
 }
@@ -27,14 +35,18 @@ export class AskingNotifier {
   }
 }
 
-/** 给每个新进入 Asking 的会话弹一条提示；点「打开」执行 `dct.open`（参数 = 会话号）。 */
-export function showAsking(list: SessionInfo[], ids: number[]): void {
+/**
+ * 给每个新进入 Asking 的会话弹一条提示；点「打开」执行 `dct.open`，参数是 `OpenTarget`：
+ * 会话号 + 这份列表来自的守护进程实例（提示可能几分钟后才被点，那时同号可能已是别的会话）。
+ */
+export function showAsking(list: SessionInfo[], ids: number[], instance: number | null): void {
   for (const id of ids) {
     const s = list.find((x) => x.id === id);
     if (s === undefined) continue;
     const open = t("open");
+    const target: OpenTarget = { id, label: sessionLabel(s), instance };
     void Promise.resolve(vscode.window.showInformationMessage(t("asking", sessionLabel(s)), open)).then((picked) => {
-      if (picked === open) void vscode.commands.executeCommand("dct.open", id);
+      if (picked === open) void vscode.commands.executeCommand("dct.open", target);
     });
   }
 }

@@ -42,7 +42,9 @@ class FakeConn {
   hang = false;
   reply: Response | undefined;
   calls: Request[] = [];
+  inst: number | null | undefined = 7;
   state() { return this.st; }
+  currentInstance() { return this.inst; }
   async call(req: Request): Promise<Response> {
     this.calls.push(req);
     if (this.hang) return new Promise<Response>(() => undefined);
@@ -87,6 +89,9 @@ describe("BoardProvider", () => {
     expect(i0.description).toBe("editing");
     expect(i0.label).toBe("t");
     expect(b.getTreeItem(kids[1]!).contextValue).toBe("session.shell");
+    // 打开命令带上这份列表来自哪个守护进程实例。
+    expect(i0.command?.arguments).toEqual([{ id: 1, label: "t", instance: 7 }]);
+    expect(kids[0]).toMatchObject({ kind: "session", instance: 7 });
     b.dispose();
   });
 

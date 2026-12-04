@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
-import { DaemonDownError, DaemonError, Emitter } from "../src/daemon";
+import { DaemonConnection, DaemonDownError, DaemonError, Emitter } from "../src/daemon";
+import { startFakeDaemon } from "./fakeDaemon";
 import type { Request, Response, ScreenResp, ScrollState } from "../src/protocol";
 import { ScreenPoller, SessionPanel, isSessionGone, wheelRequest, type PanelConnection } from "../src/sessionPanel";
 import { WheelAccumulator } from "../src/webview/wheel";
@@ -203,6 +204,15 @@ describe("WheelAccumulator", () => {
 class FakeConn implements PanelConnection {
   onInstanceChanged = new Emitter<void>();
   calls: Request[] = [];
+  known: number | null | undefined = 7;
+  expected: (number | null)[] = [];
+  currentInstance() {
+    return this.known;
+  }
+  expectInstance(id: number | null) {
+    this.expected.push(id);
+    this.known = id;
+  }
   screen: ScreenResp = screen();
   async call(req: Request): Promise<Response> {
     this.calls.push(req);
@@ -231,16 +241,16 @@ describe("SessionPanel", () => {
   const ready = (i = 0, rows = 24, cols = 80) => stub.createdPanels[i]!.webview.send({ type: "ready", rows, cols });
 
   it("opens one panel per id and reveals it on a second open", () => {
-    SessionPanel.open(3, "claude");
-    SessionPanel.open(3, "claude");
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
     expect(stub.createdPanels).toHaveLength(1);
     expect(stub.createdPanels[0]!.reveals).toBe(1);
-    SessionPanel.open(4, "codex");
+    SessionPanel.open({ id: 4, label: "codex", instance: 7 });
     expect(stub.createdPanels).toHaveLength(2);
   });
 
   it("only allows its own script via a nonce in the CSP", () => {
-    SessionPanel.open(3, "claude");
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
     const html = stub.createdPanels[0]!.webview.html;
     const nonce = /script-src 'nonce-([A-Za-z0-9]+)'/.exec(html)?.[1];
     expect(nonce).toBeTruthy();
@@ -249,7 +259,7 @@ describe("SessionPanel", () => {
   });
 
   it("on ready: sends Resize first, then polls Screen and posts ANSI", async () => {
-    SessionPanel.open(3, "claude");
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
     ready(0, 30, 100);
     await vi.advanceTimersByTimeAsync(0);
     expect(conn.calls[0]).toEqual({ Resize: { id: 3, rows: 30, cols: 100 } });
@@ -258,7 +268,7 @@ describe("SessionPanel", () => {
   });
 
   it("passes input bytes verbatim and resizes only on change", async () => {
-    SessionPanel.open(3, "claude");
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
     ready();
     const web = stub.createdPanels[0]!.webview;
     web.send({ type: "input", data: "a\r\x1b[A" });
@@ -273,7 +283,7 @@ describe("SessionPanel", () => {
   });
 
   it("stops polling while hidden and resumes on the next ready", async () => {
-    SessionPanel.open(3, "claude");
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
     ready();
     await vi.advanceTimersByTimeAsync(0);
     const panel = stub.createdPanels[0]!;
@@ -288,8 +298,8 @@ describe("SessionPanel", () => {
   });
 
   it("instance change: synchronously closes every panel, nothing more is sent, follow-up deferred", async () => {
-    SessionPanel.open(3, "claude");
-    SessionPanel.open(4, "codex");
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+    SessionPanel.open({ id: 4, label: "codex", instance: 7 });
     ready(0);
     ready(1);
     await vi.advanceTimersByTimeAsync(0);
@@ -309,7 +319,7 @@ describe("SessionPanel", () => {
 
     // 幂等；同一个 id 能重新开一个新页面。
     SessionPanel.closeAll();
-    SessionPanel.open(3, "claude");
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
     expect(stub.createdPanels).toHaveLength(3);
   });
 
@@ -322,7 +332,7 @@ describe("SessionPanel", () => {
 
   it("shows the ended banner and stops when the session stopped; drops input afterwards", async () => {
     conn.screen = screen("Stopped");
-    SessionPanel.open(3, "claude");
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
     ready();
     await vi.advanceTimersByTimeAsync(1000);
     const web = stub.createdPanels[0]!.webview;
@@ -336,11 +346,93 @@ describe("SessionPanel", () => {
 
   it("routes wheel through the last screen's scroll state", async () => {
     conn.screen = screen("Idle", { scroll: { agent_owns: false, max: 50 } });
-    SessionPanel.open(3, "claude");
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
     ready();
     await vi.advanceTimersByTimeAsync(0);
     stub.createdPanels[0]!.webview.send({ type: "wheel", up: true, col: 1, row: 2, shift: false, alt: false, ctrl: false });
     await flush();
     expect(conn.calls).toContainEqual({ Scroll: { id: 3, by: { Rows: 3 } } });
+  });
+
+  it("a stale ready while hidden does not start polling", async () => {
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+    const panel = stub.createdPanels[0]!;
+    panel.setVisible(false);
+    ready();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(conn.calls.some((c) => typeof c === "object" && "Screen" in c)).toBe(false);
+  });
+
+  it("seeds a fresh connection with the instance the id came from", () => {
+    conn.known = undefined;
+    SessionPanel.open({ id: 3, label: "claude", instance: 9 });
+    expect(conn.expected).toEqual([9]);
+  });
+
+  it("refuses to open when panels are bound to another instance, and probes the connection", async () => {
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+    conn.expected.length = 0;
+    const before = conn.calls.length;
+    expect(SessionPanel.open({ id: 4, label: "codex", instance: 8 })).toBeUndefined();
+    // 同号不同实例：不能把旧页面当成它拿到前面。
+    expect(SessionPanel.open({ id: 3, label: "claude", instance: 8 })).toBeUndefined();
+    expect(stub.createdPanels).toHaveLength(1);
+    expect(stub.createdPanels[0]!.reveals).toBe(0);
+    expect(conn.expected).toEqual([]);
+    await flush();
+    // 探一下这条连接（不带会话号），让它自己发现实例变了。
+    expect(conn.calls.slice(before).every((c) => c === "Hello")).toBe(true);
+    expect(conn.calls.length).toBeGreaterThan(before);
+  });
+
+  it("re-seeds when no panel is open even if the connection knew another instance", () => {
+    conn.known = 7;
+    expect(SessionPanel.open({ id: 3, label: "claude", instance: 8 })).toBeDefined();
+    expect(conn.expected).toEqual([8]);
+  });
+
+  it("a restart seen only by another connection (the board's) also closes every panel", async () => {
+    const boardConn = new Emitter<void>();
+    const sub = SessionPanel.watchRestarts({ onInstanceChanged: boardConn });
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+    boardConn.fire();
+    expect(stub.createdPanels[0]!.disposed).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(restarted).toHaveBeenCalledWith(1);
+    sub.dispose();
+  });
+});
+
+describe("SessionPanel against a restarted daemon (real connection)", () => {
+  it("an id from the old instance never reaches the new daemon on a fresh panel connection", async () => {
+    stub.createdPanels.length = 0;
+    const daemon = await startFakeDaemon({
+      instance: 8,
+      // Hello / Instance 走假守护进程的默认回答；带会话号的请求才答。
+      reply: (r) => (typeof r !== "object" || r === null ? undefined : "Screen" in r ? { Screen: screen() } : "Ok"),
+    });
+    const conn = new DaemonConnection(daemon.socketPath);
+    const restarted = vi.fn();
+    try {
+      SessionPanel.setup(stub.Uri.file("/ext"), restarted);
+      SessionPanel.useConnection(conn);
+      // 看板最后一次 List 是在实例 7 上拿到的会话 3；守护进程此后重启成了 8。
+      SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+      const web = stub.createdPanels[0]!.webview;
+      web.send({ type: "ready", rows: 24, cols: 80 });
+      web.send({ type: "input", data: "rm -rf build\r" });
+      const deadline = Date.now() + 2000;
+      while (!stub.createdPanels[0]!.disposed && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+      web.send({ type: "input", data: "y\r" });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(stub.createdPanels[0]!.disposed).toBe(true);
+      const withId = daemon.received.filter((r) => typeof r === "object" && r !== null);
+      expect(withId).toEqual([]);
+      expect(restarted).toHaveBeenCalledWith(1);
+    } finally {
+      SessionPanel.closeAll();
+      conn.close();
+      await daemon.dispose();
+    }
   });
 });
