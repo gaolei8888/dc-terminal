@@ -119,6 +119,18 @@ describe("errorText", () => {
     expect(errorText({ NoSuchSession: 3 })).toContain("3");
     expect(errorText("NoCheckpoint")).toBe(t("nothingToUndo"));
   });
+  it("Create's NeedsRemoteLogin / Git / CannotStart read as sentences, not JSON", () => {
+    const login = errorText({ NeedsRemoteLogin: { command: ["claude", "login"] } });
+    const git = errorText({ Git: "fatal: not a repository" });
+    const start = errorText({ CannotStart: "claude" });
+    for (const text of [login, git, start]) {
+      expect(text).not.toContain(t("genericError"));
+      expect(text).not.toContain("{");
+    }
+    expect(login).toContain("claude login");
+    expect(git).toContain("fatal: not a repository");
+    expect(start).toContain("claude");
+  });
   it("unknown codes do not throw and show the JSON", () => {
     expect(errorText({ Weird: [1] })).toBe(`${t("genericError")} {"Weird":[1]}`);
     expect(() => errorText(undefined)).not.toThrow();

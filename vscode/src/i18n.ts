@@ -46,6 +46,9 @@ const zh = {
   errDirNotFound: "目录不存在：{0}",
   errNotAGitRepo: "{0} 不是 git 仓库，无法开 agent 会话",
   errNoSuchSession: "没有这个会话：{0}",
+  errNeedsRemoteLogin: "这个 agent 还没登录，而这台机器上开不了浏览器。在终端里运行：{0}",
+  errGit: "git 操作失败：{0}",
+  errCannotStart: "启动不了 {0}，它可能装坏了",
   errSessionEnded: "会话 {0} 已结束",
   errSessionStopped: "会话 {0} 已结束（你停掉的）",
   errSessionKilled: "会话 {0} 已结束（被强行停掉）",
@@ -98,6 +101,9 @@ const en: Record<MsgKey, string> = {
   errDirNotFound: "{0} does not exist",
   errNotAGitRepo: "{0} is not a git project, so an agent cannot work there",
   errNoSuchSession: "Session {0} no longer exists",
+  errNeedsRemoteLogin: "This agent is not signed in yet, and this machine has no browser to open. Run in a terminal: {0}",
+  errGit: "git failed: {0}",
+  errCannotStart: "{0} would not start — it may be installed incorrectly",
   errSessionEnded: "Session {0} has ended",
   errSessionStopped: "Session {0} has ended (you stopped it)",
   errSessionKilled: "Session {0} has ended (it was killed)",
@@ -134,6 +140,18 @@ export function errorText(code: unknown): string {
         case "NoSuchSession":
           if (typeof v === "number") return t("errNoSuchSession", String(v));
           break;
+        case "Git":
+          // git 自己的 stderr 照抄（同 `src/i18n.rs`：只翻外面那半句）。
+          if (str !== undefined) return t("errGit", str);
+          break;
+        case "CannotStart":
+          if (str !== undefined) return t("errCannotStart", str);
+          break;
+        case "NeedsRemoteLogin": {
+          const cmd = (v as { command?: unknown } | null)?.command;
+          if (Array.isArray(cmd) && cmd.every((c) => typeof c === "string")) return t("errNeedsRemoteLogin", cmd.join(" "));
+          break;
+        }
         case "SessionEnded": {
           const e = v as { id?: unknown; how?: unknown } | null;
           if (typeof e === "object" && e !== null && typeof e.id === "number") {
