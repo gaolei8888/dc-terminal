@@ -1,3 +1,6 @@
+import { readFile, rm } from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
 import { DaemonConnection, DaemonDownError, DaemonError, Emitter } from "../src/daemon";
@@ -5,6 +8,8 @@ import { startFakeDaemon } from "./fakeDaemon";
 import type { Request, Response, ScreenResp, ScrollState } from "../src/protocol";
 import { ScreenPoller, SessionPanel, isSessionGone, wheelRequest, type PanelConnection } from "../src/sessionPanel";
 import { WheelAccumulator } from "../src/webview/wheel";
+import { pathAsInput } from "../src/paste";
+import { MAX_IMAGE_BYTES, MAX_PASTE_CHARS } from "../src/webview/clipboard";
 
 // 测试桩里的会话页替身（见 test/vscode-stub.ts）。
 const stub = vscode as unknown as {
@@ -400,6 +405,121 @@ describe("SessionPanel", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(restarted).toHaveBeenCalledWith(1);
     sub.dispose();
+  });
+});
+
+describe("SessionPanel copy / paste / drop", () => {
+  let conn: FakeConn;
+  const warnings: unknown[][] = [];
+  const copied: string[] = [];
+  const env = vscode.env as unknown as { clipboard: { writeText(t: string): Thenable<void> } };
+  const win = vscode.window as unknown as { showWarningMessage: (...a: unknown[]) => Thenable<unknown> };
+
+  beforeEach(async () => {
+    stub.createdPanels.length = 0;
+    warnings.length = 0;
+    copied.length = 0;
+    win.showWarningMessage = (...a: unknown[]) => {
+      warnings.push(a);
+      return Promise.resolve(undefined);
+    };
+    env.clipboard.writeText = (t: string) => {
+      copied.push(t);
+      return Promise.resolve();
+    };
+    conn = new FakeConn();
+    SessionPanel.setup(stub.Uri.file("/ext"), vi.fn());
+    SessionPanel.useConnection(conn);
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+    stub.createdPanels[0]!.webview.send({ type: "ready", rows: 24, cols: 80 });
+  });
+  afterEach(() => {
+    SessionPanel.closeAll();
+  });
+
+  const web = () => stub.createdPanels[0]!.webview;
+  const inputs = () => conn.calls.filter((c) => typeof c === "object" && "Input" in c);
+  const settle = async (ms = 300) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  };
+
+  it("a big multi-line paste goes in one Input, unsplit, newlines kept", async () => {
+    const text = Array.from({ length: 5000 }, (_, i) => `line ${i}\twith 中文`).join("\n") + "\r\nend\n";
+    web().send({ type: "pasteText", text });
+    await flush();
+    expect(inputs()).toEqual([{ Input: { id: 3, text } }]);
+  });
+
+  it("refuses absurd text with a warning instead of sending it; ignores bad shapes", async () => {
+    web().send({ type: "pasteText", text: "x".repeat(MAX_PASTE_CHARS + 1) });
+    web().send({ type: "pasteText", text: 42 });
+    web().send({ type: "pasteText", text: "" });
+    await flush();
+    expect(inputs()).toEqual([]);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("an image is saved privately and its path goes in as one Input", async () => {
+    web().send({ type: "pasteImage", bytes: new Uint8Array([137, 80, 78, 71]) });
+    await settle();
+    const sent = inputs();
+    expect(sent).toHaveLength(1);
+    const text = (sent[0] as { Input: { text: string } }).Input.text;
+    expect(text.endsWith(" ")).toBe(true);
+    const p = text.replace(/^"|"? $/g, "");
+    try {
+      expect(path.dirname(p)).toBe(path.join(os.tmpdir(), "dct-pastes"));
+      expect([...(await readFile(p))]).toEqual([137, 80, 78, 71]);
+      expect(text).toBe(pathAsInput(p));
+    } finally {
+      await rm(p, { force: true });
+    }
+  });
+
+  it("refuses images over 20 MB and ignores non-bytes", async () => {
+    web().send({ type: "pasteImage", bytes: new Uint8Array(MAX_IMAGE_BYTES + 1) });
+    web().send({ type: "pasteImage", bytes: [1, 2, 3] });
+    web().send({ type: "pasteImage", bytes: "abc" });
+    await settle(100);
+    expect(inputs()).toEqual([]);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("the daemon restarting while the image is being saved: the path is not sent", async () => {
+    web().send({ type: "pasteImage", bytes: new Uint8Array([1]) });
+    conn.known = 8;
+    await settle();
+    expect(inputs()).toEqual([]);
+  });
+
+  it("copy writes the selection to the VS Code clipboard; empty selection does nothing", async () => {
+    web().send({ type: "copy", text: "line 1\nline 2" });
+    web().send({ type: "copy", text: "" });
+    web().send({ type: "copy", text: 5 });
+    await flush();
+    expect(copied).toEqual(["line 1\nline 2"]);
+    expect(conn.calls.some((c) => typeof c === "object" && "Input" in c)).toBe(false);
+  });
+
+  it("dropped files: every file path in one Input; what cannot be resolved is ignored", async () => {
+    web().send({ type: "drop", uriList: "file:///tmp/a%20b.png\nhttps://x.y/z\nfile:///tmp/c.txt\n" });
+    await flush();
+    expect(inputs()).toEqual([{ Input: { id: 3, text: '"/tmp/a b.png" /tmp/c.txt ' } }]);
+    web().send({ type: "drop", uriList: "https://x.y/z" });
+    web().send({ type: "drop", uriList: 7 });
+    await flush();
+    expect(inputs()).toHaveLength(1);
+  });
+
+  it("after the session ended nothing is pasted or dropped", async () => {
+    conn.screen = screen("Stopped");
+    await settle(150);
+    web().send({ type: "pasteText", text: "hi" });
+    web().send({ type: "pasteImage", bytes: new Uint8Array([1]) });
+    web().send({ type: "drop", uriList: "file:///tmp/a.png" });
+    await settle(100);
+    expect(inputs()).toEqual([]);
   });
 });
 

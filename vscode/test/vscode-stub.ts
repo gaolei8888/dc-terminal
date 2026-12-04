@@ -1,4 +1,5 @@
 // 测试里的 `vscode` 模块替身（见 vitest.config.mts 的 alias）。按需往里加。
+import { fileURLToPath } from "node:url";
 // `env.language` 可写：测试里直接改它来切语言。
 export const env = { language: "zh-cn" };
 
@@ -127,3 +128,21 @@ export class FakeWebviewPanel {
 }
 
 export const createdPanels: FakeWebviewPanel[] = [];
+
+// ---- 复制 / 粘贴 / 拖放（Task 6）用到的部分 ----
+
+/** 测试替换 `writeText` 来观察写了什么。 */
+export const clipboardStub = {
+  writeText: (_text: string): Thenable<void> => Promise.resolve(),
+};
+(env as unknown as { clipboard: typeof clipboardStub }).clipboard = clipboardStub;
+
+(window as unknown as { showWarningMessage: (...args: unknown[]) => Thenable<unknown> }).showWarningMessage = () =>
+  Promise.resolve(undefined);
+
+/** `vscode.Uri.parse` 的替身：只认得出 scheme 和 file: 的本机路径，够插件用。 */
+(Uri as unknown as { parse: (value: string, strict?: boolean) => { scheme: string; fsPath: string } }).parse = (value: string) => {
+  const u = new URL(value);
+  const scheme = u.protocol.replace(/:$/, "");
+  return { scheme, fsPath: scheme === "file" ? fileURLToPath(u) : u.pathname };
+};

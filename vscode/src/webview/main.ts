@@ -4,11 +4,15 @@
 // ⛔ 字节只来自 xterm `onData`，这里没有按键翻译表。
 // ⛔ xterm 的高度必须等于守护进程的屏幕行数：渲染按绝对行号摆每一行，多出的行会盖掉最后一行。
 //    所以 FitAddon 一算出新行列就告诉主进程（主进程发 `Resize`）。
-// 键分配 / 复制 / 粘贴是 Task 6 的事；`attachCustomKeyEventHandler` 留给它。
+// ⛔ 复制 / 粘贴 / 拖放都在 document 的捕获阶段截下来、preventDefault + stopImmediatePropagation：
+//    xterm 自己在 textarea 上也听 paste/copy，放过去的话它会按自己（错的）括号粘贴状态再贴一遍。
+//    这里只把原始内容交给主进程，送不送、怎么送由主进程（`sessionPanel.ts`）判断。
 
 import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
+import { MAX_IMAGE_BYTES, MAX_PASTE_CHARS, pickPaste } from "./clipboard";
+import { keyGoesToVSCode } from "./keys";
 import type { ToHost, ToWebview } from "./messages";
 import { WheelAccumulator } from "./wheel";
 
@@ -80,6 +84,76 @@ term.attachCustomWheelEventHandler((ev) => {
   }
   return false;
 });
+
+// 键分配：归 VS Code 的键 xterm 不碰（返回 false 时 xterm 不处理也不 preventDefault），
+// 由 VS Code 处理；Cmd+C / Cmd+V 经 VS Code 回到本页，变成下面的 copy / paste 事件。
+const platform = body.dataset.platform === "darwin" ? "darwin" : "linux";
+term.attachCustomKeyEventHandler((ev) => !keyGoesToVSCode(ev, platform));
+
+// 复制：有选中才复制，交给主进程写进 VS Code 剪贴板；没选中什么都不做。
+document.addEventListener(
+  "copy",
+  (ev) => {
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    const text = term.getSelection();
+    if (text !== "") post({ type: "copy", text });
+  },
+  true,
+);
+
+// 粘贴：有图以图为准，否则整段文字一次送。
+document.addEventListener(
+  "paste",
+  (ev) => {
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    const data = ev.clipboardData;
+    if (data === null) return;
+    const items = [...data.items];
+    const pick = pickPaste(items);
+    if (pick.kind === "image") {
+      const file = items[pick.index]?.getAsFile();
+      if (file) {
+        if (file.size > MAX_IMAGE_BYTES) return post({ type: "pasteTooBig" });
+        void file.arrayBuffer().then(
+          (buf) => post({ type: "pasteImage", bytes: new Uint8Array(buf) }),
+          () => undefined,
+        );
+        return;
+      }
+    }
+    const text = data.getData("text/plain");
+    if (text === "") return;
+    if (text.length > MAX_PASTE_CHARS) return post({ type: "pasteTooBig" });
+    post({ type: "pasteText", text });
+  },
+  true,
+);
+
+// 拖文件进来：只认拖放数据里的 file URI（页面拿不到 File 的本机路径），主进程转路径。
+// VS Code 里往 webview 里拖要按住 Shift，否则拖放被编辑器区接走。
+const uriListOf = (data: DataTransfer | null): string =>
+  data === null ? "" : data.getData("text/uri-list") || data.getData("application/vnd.code.uri-list");
+document.addEventListener(
+  "dragover",
+  (ev) => {
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+  },
+  true,
+);
+document.addEventListener(
+  "drop",
+  (ev) => {
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    const uriList = uriListOf(ev.dataTransfer);
+    if (uriList !== "") post({ type: "drop", uriList });
+    term.focus();
+  },
+  true,
+);
 
 window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
   const m = event.data;

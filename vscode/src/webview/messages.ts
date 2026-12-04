@@ -10,7 +10,17 @@ export type ToHost =
   /** xterm `onData` 给的字节，原样送进会话。 */
   | { type: "input"; data: string }
   /** 滚轮一格；`col`/`row` 是鼠标所在格，0 起算（同终端版 `handle_mouse`）。 */
-  | { type: "wheel"; up: boolean; col: number; row: number; shift: boolean; alt: boolean; ctrl: boolean };
+  | { type: "wheel"; up: boolean; col: number; row: number; shift: boolean; alt: boolean; ctrl: boolean }
+  /** 复制：xterm 里选中的文字，主进程写进 VS Code 剪贴板。 */
+  | { type: "copy"; text: string }
+  /** 粘贴文字：剪贴板里的整段 `text/plain`，一次送进会话，不拆。 */
+  | { type: "pasteText"; text: string }
+  /** 粘贴图片：剪贴板里那张图的字节；主进程存成文件、把路径送进会话。 */
+  | { type: "pasteImage"; bytes: Uint8Array }
+  /** 页面那边就已经超过上限的粘贴（图太大不读、字太长不发）：主进程只负责告诉用户。 */
+  | { type: "pasteTooBig" }
+  /** 拖进来的文件：拖放数据里的 `text/uri-list` 原文，主进程转成本机路径。 */
+  | { type: "drop"; uriList: string };
 
 /** 主进程 → 页面。 */
 export type ToWebview =

@@ -8,13 +8,16 @@
 //    每个页面绑定看板那份 `List` 的实例；共用连接的基准实例必须和它一致，否则不开。
 //    看板那条连接先发现重启时也要关掉所有页面（`watchRestarts`）。
 // ⛔ 字节只来自 xterm `onData`，原样走 `Input`；这里没有按键翻译表。
+// ⛔ 粘贴 / 拖放送进会话的字同样只走本页的 `send()`（带实例检查），不直接碰连接。
 
 import * as vscode from "vscode";
 import type { OpenTarget } from "./asking";
 import { DaemonError } from "./daemon";
 import { t } from "./i18n";
+import { dropPaths, pathAsInput, savePastedImage, toBytes } from "./paste";
 import type { MouseForward, Request, Response, ScreenResp, ScrollState } from "./protocol";
 import { screenToAnsi } from "./webview/ansi";
+import { MAX_DROP_CHARS, MAX_IMAGE_BYTES, MAX_PASTE_CHARS } from "./webview/clipboard";
 import type { ToHost, ToWebview } from "./webview/messages";
 import { WHEEL_ROWS } from "./webview/wheel";
 
@@ -159,6 +162,16 @@ function fontSettings(): { family: string; size: number } {
 }
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+/** 拖进来的 URI → 本机路径；不是 `file:` 的认不出（返回 undefined）。 */
+function fileUriToPath(uri: string): string | undefined {
+  const u = vscode.Uri.parse(uri, true);
+  return u.scheme === "file" ? u.fsPath : undefined;
+}
+
+function warnTooBig(): void {
+  void Promise.resolve(vscode.window.showWarningMessage(t("pasteTooBig"))).catch(() => undefined);
+}
 
 export class SessionPanel {
   private static readonly panels = new Map<number, SessionPanel>();
@@ -374,7 +387,50 @@ export class SessionPanel {
         if (req !== undefined) this.send(req);
         return;
       }
+      case "copy":
+        // 会话结束后也能复制最后一屏。
+        if (typeof m.text !== "string" || m.text === "") return;
+        if (m.text.length > MAX_PASTE_CHARS) return warnTooBig();
+        void Promise.resolve(vscode.env.clipboard.writeText(m.text)).catch(() => undefined);
+        return;
+      case "pasteText":
+        if (typeof m.text !== "string" || m.text === "") return;
+        if (m.text.length > MAX_PASTE_CHARS) return warnTooBig();
+        // 整段一次 `Input`：不拆、换行原样（同终端版 `Event::Paste`）。
+        this.send({ Input: { id: this.id, text: m.text } });
+        return;
+      case "pasteImage":
+        void this.pasteImage(m.bytes);
+        return;
+      case "pasteTooBig":
+        warnTooBig();
+        return;
+      case "drop": {
+        if (typeof m.uriList !== "string" || m.uriList.length > MAX_DROP_CHARS) return;
+        // 拖进来的是已有的文件：不复制，直接送路径。
+        const text = dropPaths(m.uriList, fileUriToPath).map(pathAsInput).join("");
+        if (text !== "") this.send({ Input: { id: this.id, text } });
+        return;
+      }
     }
+  }
+
+  private async pasteImage(raw: unknown): Promise<void> {
+    const bytes = toBytes(raw);
+    if (bytes === undefined || bytes.byteLength === 0) return;
+    if (bytes.byteLength > MAX_IMAGE_BYTES) return warnTooBig();
+    // 送不出去的就别存：会话结束了、页面关了、实例已经变了。
+    if (this.disposed || this.ended || this.conn.currentInstance() !== this.instance) return;
+    let file: string;
+    try {
+      file = await savePastedImage(bytes);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      void Promise.resolve(vscode.window.showWarningMessage(t("pasteImageFailed", why))).catch(() => undefined);
+      return;
+    }
+    // 存文件期间守护进程可能重启过：`send()` 会再查一次实例。
+    this.send({ Input: { id: this.id, text: pathAsInput(file) } });
   }
 
   private html(dist: vscode.Uri): string {
@@ -406,7 +462,7 @@ export class SessionPanel {
   #term { flex: 1; min-height: 0; padding: 2px 0 0 4px; }
 </style>
 </head>
-<body data-font-family="${escapeAttr(font.family)}" data-font-size="${font.size}">
+<body data-font-family="${escapeAttr(font.family)}" data-font-size="${font.size}" data-platform="${process.platform === "darwin" ? "darwin" : "linux"}">
 <div id="banner"></div>
 <div id="term"></div>
 <script nonce="${n}" src="${escapeAttr(script)}"></script>
