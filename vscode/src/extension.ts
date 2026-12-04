@@ -1,25 +1,74 @@
+import { existsSync } from "node:fs";
+import * as os from "node:os";
 import * as vscode from "vscode";
 import type { OpenTarget } from "./asking";
 import { BoardProvider, sessionLabel, type Node } from "./board";
 import { newSession, openDiffFile, runAction, type CommandEnv } from "./commands";
 import { DaemonConnection, defaultSocketPath } from "./daemon";
 import { t } from "./i18n";
+import { ConnectionManager, Lifecycle, modalConfirm, probeFresh, resolveDctPath, terminalLauncher } from "./lifecycle";
 import { SessionPanel } from "./sessionPanel";
 
+const COMMAND_IDS = [
+  "dct.refresh", "dct.open", "dct.newSession", "dct.stop", "dct.kill", "dct.undo", "dct.diff",
+  "dct.openDiffFile", "dct.startDaemon", "dct.restartDaemon", "dct.openSettings",
+];
+
+/** Windows：只显示一行说明，不建任何连接。 */
+function activateUnsupported(context: vscode.ExtensionContext): void {
+  const provider: vscode.TreeDataProvider<string> = {
+    getChildren: (el) => (el === undefined ? [t("windowsUnsupported")] : []),
+    getTreeItem: (el) => new vscode.TreeItem(el, vscode.TreeItemCollapsibleState.None),
+  };
+  context.subscriptions.push(vscode.window.registerTreeDataProvider("dct.board", provider));
+  for (const id of COMMAND_IDS) {
+    context.subscriptions.push(
+      vscode.commands.registerCommand(id, () => void vscode.window.showInformationMessage(t("windowsUnsupported"))),
+    );
+  }
+}
+
+function currentDctPath(): string | undefined {
+  const setting = vscode.workspace.getConfiguration("dct").get<string>("path", "");
+  return resolveDctPath(setting, existsSync, os.homedir(), process.env["PATH"] ?? "");
+}
+
 export function activate(context: vscode.ExtensionContext): void {
+  if (process.platform === "win32") {
+    activateUnsupported(context);
+    return;
+  }
   // 两条连接互不排队：看板一条（每秒 List），所有会话页共用一条（每页 ~60ms Screen）。
-  const conn = new DaemonConnection(defaultSocketPath());
-  const board = new BoardProvider(conn);
-  const panelConn = new DaemonConnection(defaultSocketPath());
+  // 换连接（起守护进程 / 重启之后）统一走 manager：先关会话页，再换新连接，最后关旧的。
+  const socket = defaultSocketPath();
+  const create = (): DaemonConnection => new DaemonConnection(socket);
+  const manager = new ConnectionManager<DaemonConnection>({
+    create,
+    panels: {
+      closeAll: () => SessionPanel.closeAll(),
+      useConnection: (c) => SessionPanel.useConnection(c),
+      watchRestarts: (c) => SessionPanel.watchRestarts(c),
+    },
+  });
+  const board = new BoardProvider(manager.board, { hasDct: () => currentDctPath() !== undefined });
+  const lifecycle = new Lifecycle({
+    dctPath: currentDctPath,
+    socket,
+    rebuild: () => manager.rebuild(),
+    confirm: modalConfirm,
+    openTerminal: terminalLauncher,
+    openSettings: () => void vscode.commands.executeCommand("workbench.action.openSettings", "dct.path"),
+    showError: (m) => void vscode.window.showErrorMessage(m),
+    probe: () => probeFresh(create),
+  });
 
   // 守护进程重启过：会话页已在监听器里同步关掉；这里是下一拍的后续。
   SessionPanel.setup(context.extensionUri, (closed) => {
     board.refresh();
     if (closed > 0) void vscode.window.showInformationMessage(t("daemonRestarted"));
   });
-  SessionPanel.useConnection(panelConn);
-  // 看板那条连接先发现重启时，同样关掉所有会话页。
-  const boardRestarts = SessionPanel.watchRestarts(conn);
+  // 会话页共用连接 + 看板那条连接先发现重启时同样关掉所有会话页：manager 管。
+  manager.attach(board);
 
   // 会话命令走看板那条连接：行上的实例来自它的 List，比对和发送都在同一条连接上。
   const env: CommandEnv = {
@@ -38,6 +87,11 @@ export function activate(context: vscode.ExtensionContext): void {
       if (target === undefined) return;
       if (SessionPanel.open(target) === undefined) board.refresh();
     }),
+    vscode.commands.registerCommand("dct.startDaemon", () => lifecycle.start()),
+    vscode.commands.registerCommand("dct.restartDaemon", () => lifecycle.restart()),
+    vscode.commands.registerCommand("dct.openSettings", () =>
+      vscode.commands.executeCommand("workbench.action.openSettings", "dct.path"),
+    ),
     vscode.commands.registerCommand("dct.newSession", () => newSession(env)),
     vscode.commands.registerCommand("dct.stop", (arg: unknown) => runAction(env, "Stop", arg)),
     vscode.commands.registerCommand("dct.kill", (arg: unknown) => runAction(env, "Kill", arg)),
@@ -46,11 +100,10 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("dct.openDiffFile", (arg: unknown) => openDiffFile(arg)),
     {
       dispose: () => {
-        boardRestarts.dispose();
+        lifecycle.dispose();
         SessionPanel.closeAll();
         board.dispose();
-        conn.close();
-        panelConn.close();
+        manager.dispose();
       },
     },
   );

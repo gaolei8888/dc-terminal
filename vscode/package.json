@@ -35,7 +35,29 @@
         }
       ]
     },
+    "configuration": {
+      "title": "dct",
+      "properties": {
+        "dct.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `dct` executable. Empty: try `~/.local/bin/dct`, `~/.cargo/bin/dct`, then `PATH`."
+        }
+      }
+    },
     "commands": [
+      {
+        "command": "dct.startDaemon",
+        "title": "dct: Start Daemon"
+      },
+      {
+        "command": "dct.restartDaemon",
+        "title": "dct: Restart Daemon"
+      },
+      {
+        "command": "dct.openSettings",
+        "title": "dct: Open dct.path Setting"
+      },
       {
         "command": "dct.open",
         "title": "dct: Open Session",

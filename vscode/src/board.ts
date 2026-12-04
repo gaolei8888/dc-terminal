@@ -38,7 +38,7 @@ export function stateIcon(s: SessionState): string {
 }
 
 export type Node =
-  | { kind: "info"; text: string }
+  | { kind: "info"; text: string; /** 点这一行执行的命令 */ command?: string }
   /** `instance`：在建这个节点那一刻随 `sessions` 一起拿下，展开时原样传给每一行。 */
   | { kind: "project"; dir: string; sessions: SessionInfo[]; instance: number | null }
   /** `instance`：这一行来自的 `List` 是在哪个守护进程实例上拿到的。 */
@@ -59,6 +59,8 @@ type Status = "ok" | "down" | "mismatch";
 
 export interface BoardOptions {
   intervalMs?: number;
+  /** 找得到 dct 吗？false 时「没运行」那一行改成「找不到 dct」（点了去设置）。 */
+  hasDct?: () => boolean;
 }
 
 export class BoardProvider implements vscode.TreeDataProvider<Node> {
@@ -209,8 +211,11 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
 
   getChildren(node?: Node): Node[] {
     if (node === undefined) {
-      if (this.status === "down") return [{ kind: "info", text: t("daemonDown") }];
-      if (this.status === "mismatch") return [{ kind: "info", text: t("versionMismatch") }];
+      if (this.status === "down") {
+        if (this.options.hasDct?.() === false) return [{ kind: "info", text: t("dctNotFound"), command: "dct.openSettings" }];
+        return [{ kind: "info", text: t("daemonDown"), command: "dct.startDaemon" }];
+      }
+      if (this.status === "mismatch") return [{ kind: "info", text: t("versionMismatch"), command: "dct.restartDaemon" }];
       if (this.status === undefined && this.sessions.length === 0) return [{ kind: "info", text: t("connecting") }];
       if (this.status === "ok" && this.sessions.length === 0) return [{ kind: "info", text: t("noSessions") }];
       const instance = this.instance;
@@ -233,6 +238,7 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     if (node.kind === "info") {
       const item = new vscode.TreeItem(node.text, vscode.TreeItemCollapsibleState.None);
       item.contextValue = "info";
+      if (node.command !== undefined) item.command = { command: node.command, title: node.text };
       return item;
     }
     if (node.kind === "project") {

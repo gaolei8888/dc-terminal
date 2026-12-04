@@ -3,8 +3,13 @@ import * as vscode from "vscode";
 // 所有用户可见文案放这一处。中文为主，`vscode.env.language` 不以 zh 开头时用英文。
 // `{0}` 是 `t()` 的参数占位。
 const zh = {
-  daemonDown: "dct 守护进程没有运行。在终端里执行 dct 启动它。",
-  versionMismatch: "dct 守护进程的协议版本和插件对不上。在终端里执行 dct restart。",
+  daemonDown: "dct 守护进程没有运行。点这里启动它。",
+  versionMismatch: "dct 守护进程的协议版本和插件对不上。点这里重启它（会先问你）。",
+  dctNotFound: "找不到 dct。点这里在设置里填 dct.path。",
+  windowsUnsupported: "暂不支持 Windows",
+  restartWarning: "重启 dct 守护进程会打断所有会话，之后再把它们接回来。继续吗？",
+  restartConfirm: "重启",
+  startFailed: "dct 守护进程没能启动：{0}",
   asking: "{0} 在等你回答",
   open: "打开",
   noSessions: "还没有会话",
@@ -45,8 +50,13 @@ const zh = {
 export type MsgKey = keyof typeof zh;
 
 const en: Record<MsgKey, string> = {
-  daemonDown: "The dct daemon is not running. Run dct in a terminal to start it.",
-  versionMismatch: "The dct daemon speaks a different protocol version than this extension. Run dct restart in a terminal.",
+  daemonDown: "The dct daemon is not running. Click here to start it.",
+  versionMismatch: "The dct daemon speaks a different protocol version than this extension. Click here to restart it (you will be asked first).",
+  dctNotFound: "dct was not found. Click here to set dct.path in Settings.",
+  windowsUnsupported: "Windows is not supported yet",
+  restartWarning: "Restarting the dct daemon interrupts all sessions and then reconnects them. Continue?",
+  restartConfirm: "Restart",
+  startFailed: "The dct daemon could not be started: {0}",
   asking: "{0} is waiting for your answer",
   open: "Open",
   noSessions: "No sessions yet",

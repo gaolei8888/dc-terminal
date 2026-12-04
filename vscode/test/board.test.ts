@@ -124,11 +124,24 @@ describe("BoardProvider", () => {
     let rows = b.getChildren();
     expect(rows).toHaveLength(1);
     expect(b.getTreeItem(rows[0]!).label).toContain("dct");
+    expect(b.getTreeItem(rows[0]!).command?.command).toBe("dct.startDaemon");
     c.st = { kind: "mismatch", daemon: 1 };
     await vi.advanceTimersByTimeAsync(1000);
     rows = b.getChildren();
     expect(rows).toHaveLength(1);
-    expect(b.getTreeItem(rows[0]!).label).toContain("restart");
+    expect(b.getTreeItem(rows[0]!).command?.command).toBe("dct.restartDaemon");
+    b.dispose();
+  });
+
+  it("down row says dct not found and opens settings when dct is missing", async () => {
+    const c = new FakeConn();
+    c.fail = true;
+    const b = new BoardProvider(asConn(c), { hasDct: () => false });
+    b.start();
+    await flush();
+    const item = b.getTreeItem(b.getChildren()[0]!);
+    expect(item.label).toMatch(/找不到 dct/);
+    expect(item.command?.command).toBe("dct.openSettings");
     b.dispose();
   });
 
@@ -206,7 +219,7 @@ describe("BoardProvider", () => {
     c.failWith = new MismatchError(1);
     c.st = { kind: "mismatch", daemon: 1 };
     await vi.advanceTimersByTimeAsync(1000);
-    expect(b.getTreeItem(b.getChildren()[0]!).label).toContain("restart");
+    expect(b.getTreeItem(b.getChildren()[0]!).command?.command).toBe("dct.restartDaemon");
     b.dispose();
   });
 
