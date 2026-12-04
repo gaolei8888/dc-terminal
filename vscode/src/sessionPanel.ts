@@ -10,9 +10,11 @@
 // ⛔ 字节只来自 xterm `onData`，原样走 `Input`；这里没有按键翻译表。
 // ⛔ 粘贴 / 拖放送进会话的字同样只走本页的 `send()`（带实例检查），不直接碰连接。
 
+import { stat } from "node:fs/promises";
 import * as vscode from "vscode";
 import type { OpenTarget } from "./asking";
 import { DaemonError } from "./daemon";
+import { MAX_LINK_NUMBER, MAX_LINK_PATH_CHARS, isImagePath, resolveLinkPath } from "./openPath";
 import { t } from "./i18n";
 import { dropPaths, isSafeDropPath, pathAsInput, savePastedImage, toBytes } from "./paste";
 import type { MouseForward, Request, Response, ScreenResp, ScrollState } from "./protocol";
@@ -247,7 +249,7 @@ export class SessionPanel {
       return undefined;
     }
     conn.expectInstance(target.instance);
-    const panel = new SessionPanel(target.id, target.instance, target.label, conn, extensionUri);
+    const panel = new SessionPanel(target.id, target.instance, target.label, target.dir, conn, extensionUri);
     SessionPanel.panels.set(target.id, panel);
     return panel;
   }
@@ -267,6 +269,8 @@ export class SessionPanel {
     /** 这个会话号来自的守护进程实例。 */
     readonly instance: number | null,
     label: string,
+    /** 会话的项目目录：点相对路径时的基准。 */
+    private readonly dir: string | undefined,
     private readonly conn: PanelConnection,
     extensionUri: vscode.Uri,
   ) {
@@ -408,6 +412,19 @@ export class SessionPanel {
       case "pasteTooBig":
         warnTooBig();
         return;
+      case "openPath": {
+        // 页面发来的都不可信：只认字符串路径和合理的正整数行列。
+        const posOk = (v: unknown): boolean =>
+          v === undefined || (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= MAX_LINK_NUMBER);
+        if (!posOk(m.line) || !posOk(m.col)) return;
+        const file = resolveLinkPath(m.path, this.dir);
+        if (file === undefined) {
+          if (typeof m.path === "string" && m.path !== "" && m.path.length <= MAX_LINK_PATH_CHARS) this.notFound(m.path);
+          return;
+        }
+        void this.openFile(file, m.path, m.line, m.col);
+        return;
+      }
       case "drop": {
         if (typeof m.uriList !== "string" || m.uriList.length > MAX_DROP_CHARS) return;
         // 拖进来的是已有的文件：不复制，直接送路径。
@@ -421,6 +438,28 @@ export class SessionPanel {
         return;
       }
     }
+  }
+
+  private notFound(shown: string): void {
+    void Promise.resolve(vscode.window.showWarningMessage(t("fileNotFound", shown))).catch(() => undefined);
+  }
+
+  /** 只打开真实存在的普通文件（目录不开）；只在编辑器里打开，绝不执行。 */
+  private async openFile(file: string, shown: string, line: number | undefined, col: number | undefined): Promise<void> {
+    let isFile = false;
+    try {
+      isFile = (await stat(file)).isFile();
+    } catch {
+      isFile = false;
+    }
+    if (!isFile) return this.notFound(shown);
+    const uri = vscode.Uri.file(file);
+    const args: unknown[] = [uri];
+    if (line !== undefined && !isImagePath(file)) {
+      const pos = new vscode.Position(line - 1, (col ?? 1) - 1);
+      args.push({ selection: new vscode.Range(pos.line, pos.character, pos.line, pos.character) });
+    }
+    void Promise.resolve(vscode.commands.executeCommand("vscode.open", ...args)).catch(() => undefined);
   }
 
   private async pasteImage(raw: unknown): Promise<void> {

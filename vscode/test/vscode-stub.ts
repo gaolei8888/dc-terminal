@@ -146,3 +146,19 @@ export const clipboardStub = {
   const scheme = u.protocol.replace(/:$/, "");
   return { scheme, fsPath: scheme === "file" ? fileURLToPath(u) : u.pathname };
 };
+
+// ---- 点路径开文件（Task 7） ----
+export class Position {
+  constructor(
+    readonly line: number,
+    readonly character: number,
+  ) {}
+}
+export class Range {
+  readonly start: Position;
+  readonly end: Position;
+  constructor(sl: number, sc: number, el: number, ec: number) {
+    this.start = new Position(sl, sc);
+    this.end = new Position(el, ec);
+  }
+}

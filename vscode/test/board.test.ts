@@ -90,7 +90,7 @@ describe("BoardProvider", () => {
     expect(i0.label).toBe("t");
     expect(b.getTreeItem(kids[1]!).contextValue).toBe("session.shell");
     // 打开命令带上这份列表来自哪个守护进程实例。
-    expect(i0.command?.arguments).toEqual([{ id: 1, label: "t", instance: 7 }]);
+    expect(i0.command?.arguments).toEqual([{ id: 1, label: "t", instance: 7, dir: "/w/app" }]);
     expect(kids[0]).toMatchObject({ kind: "session", instance: 7 });
     b.dispose();
   });
@@ -108,7 +108,7 @@ describe("BoardProvider", () => {
     // VS Code 这时才展开旧的项目节点：它的行必须还是实例 7。
     const rows = b.getChildren(oldProj);
     expect(rows[0]).toMatchObject({ kind: "session", instance: 7 });
-    expect(b.getTreeItem(rows[0]!).command?.arguments).toEqual([{ id: 1, label: "claude", instance: 7 }]);
+    expect(b.getTreeItem(rows[0]!).command?.arguments).toEqual([{ id: 1, label: "claude", instance: 7, dir: "/w/app" }]);
     // 新建的顶层用新实例。
     const [newProj] = b.getChildren();
     expect(b.getChildren(newProj)[0]).toMatchObject({ instance: 8 });

@@ -13,6 +13,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { MAX_IMAGE_BYTES, MAX_PASTE_CHARS, pickPaste } from "./clipboard";
 import { keyGoesToVSCode } from "./keys";
+import { buildLineMap, findPaths } from "./links";
 import type { ToHost, ToWebview } from "./messages";
 import { WheelAccumulator } from "./wheel";
 
@@ -154,6 +155,30 @@ document.addEventListener(
   },
   true,
 );
+
+// 点屏幕上的路径：按格子（不是字符串下标）算链接范围，宽字符才对得上。
+// 只把原文交给主进程，解析、核实存在、打开都在那边。
+term.registerLinkProvider({
+  provideLinks(y, callback) {
+    const bufLine = term.buffer.active.getLine(y - 1);
+    if (bufLine === undefined) return callback(undefined);
+    const cells = [];
+    for (let x = 0; x < bufLine.length; x++) {
+      const cell = bufLine.getCell(x);
+      cells.push({ chars: cell?.getChars() ?? "", width: cell?.getWidth() ?? 1 });
+    }
+    const map = buildLineMap(cells);
+    const links = findPaths(map.text).map((hit) => ({
+      text: map.text.slice(hit.start, hit.end),
+      range: {
+        start: { x: (map.startCol[hit.start] ?? 0) + 1, y },
+        end: { x: (map.endCol[hit.end - 1] ?? 0) + 1, y },
+      },
+      activate: () => post({ type: "openPath", path: hit.path, line: hit.line, col: hit.col }),
+    }));
+    callback(links.length > 0 ? links : undefined);
+  },
+});
 
 window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
   const m = event.data;

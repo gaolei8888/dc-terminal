@@ -20,7 +20,9 @@ export type ToHost =
   /** 页面那边就已经超过上限的粘贴（图太大不读、字太长不发）：主进程只负责告诉用户。 */
   | { type: "pasteTooBig" }
   /** 拖进来的文件：拖放数据里的 `text/uri-list` 原文，主进程转成本机路径。 */
-  | { type: "drop"; uriList: string };
+  | { type: "drop"; uriList: string }
+  /** 点了屏幕上的一个路径：`path` 是屏幕上的原文（可相对、可带 `~`），主进程解析、核实存在后才打开。 */
+  | { type: "openPath"; path: string; line?: number; col?: number };
 
 /** 主进程 → 页面。 */
 export type ToWebview =

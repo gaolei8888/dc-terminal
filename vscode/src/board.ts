@@ -204,7 +204,7 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     item.description = s.activity;
     item.iconPath = new vscode.ThemeIcon(stateIcon(s.state));
     item.contextValue = s.is_agent ? "session.agent" : "session.shell";
-    const target: OpenTarget = { id: s.id, label: sessionLabel(s), instance: node.instance };
+    const target: OpenTarget = { id: s.id, label: sessionLabel(s), instance: node.instance, dir: s.dir };
     item.command = { command: "dct.open", title: t("open"), arguments: [target] };
     return item;
   }

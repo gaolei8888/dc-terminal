@@ -8,6 +8,8 @@ export interface OpenTarget {
   label: string;
   /** 会话号来自的那份 `List` 是在哪个开机编号上拿到的。 */
   instance: number | null;
+  /** 会话的项目目录（`SessionInfo.dir`）：会话页点相对路径时用它解析。 */
+  dir?: string;
 }
 
 export function sessionLabel(s: SessionInfo): string {
@@ -44,7 +46,7 @@ export function showAsking(list: SessionInfo[], ids: number[], instance: number 
     const s = list.find((x) => x.id === id);
     if (s === undefined) continue;
     const open = t("open");
-    const target: OpenTarget = { id, label: sessionLabel(s), instance };
+    const target: OpenTarget = { id, label: sessionLabel(s), instance, dir: s.dir };
     void Promise.resolve(vscode.window.showInformationMessage(t("asking", sessionLabel(s)), open)).then((picked) => {
       if (picked === open) void vscode.commands.executeCommand("dct.open", target);
     });

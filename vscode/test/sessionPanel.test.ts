@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -581,5 +581,88 @@ describe("SessionPanel against a restarted daemon (real connection)", () => {
       conn.close();
       await daemon.dispose();
     }
+  });
+});
+
+describe("SessionPanel open path", () => {
+  let conn: FakeConn;
+  let dir: string;
+  const opened: unknown[][] = [];
+  const warnings: unknown[][] = [];
+  const cmds = vscode.commands as unknown as { executeCommand: (...a: unknown[]) => Thenable<unknown> };
+  const win = vscode.window as unknown as { showWarningMessage: (...a: unknown[]) => Thenable<unknown> };
+
+  beforeEach(async () => {
+    stub.createdPanels.length = 0;
+    opened.length = 0;
+    warnings.length = 0;
+    cmds.executeCommand = (...a: unknown[]) => {
+      opened.push(a);
+      return Promise.resolve(undefined);
+    };
+    win.showWarningMessage = (...a: unknown[]) => {
+      warnings.push(a);
+      return Promise.resolve(undefined);
+    };
+    dir = await mkdtemp(path.join(os.tmpdir(), "dct-open-"));
+    await mkdir(path.join(dir, "src"));
+    await writeFile(path.join(dir, "src", "main.rs"), "fn main() {}\n");
+    await writeFile(path.join(dir, "shot.png"), "x");
+    conn = new FakeConn();
+    SessionPanel.setup(stub.Uri.file("/ext"), vi.fn());
+    SessionPanel.useConnection(conn);
+    SessionPanel.open({ id: 3, label: "claude", instance: 7, dir });
+    stub.createdPanels[0]!.webview.send({ type: "ready", rows: 24, cols: 80 });
+  });
+  afterEach(async () => {
+    SessionPanel.closeAll();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const web = () => stub.createdPanels[0]!.webview;
+  const settle = async (ms = 100) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  };
+
+  it("a relative path resolves against the session dir; line/col become a selection", async () => {
+    web().send({ type: "openPath", path: "src/main.rs", line: 42, col: 5 });
+    await settle();
+    expect(opened).toHaveLength(1);
+    const [cmd, uri, opts] = opened[0] as [string, { path: string }, { selection: { start: { line: number; character: number }; end: { line: number; character: number } } }];
+    expect(cmd).toBe("vscode.open");
+    expect(uri.path).toBe(path.join(dir, "src", "main.rs"));
+    expect(opts.selection.start).toEqual({ line: 41, character: 4 });
+    expect(opts.selection.end).toEqual({ line: 41, character: 4 });
+  });
+
+  it("no line: opens without a selection; images open plainly even with a line", async () => {
+    web().send({ type: "openPath", path: "src/main.rs" });
+    web().send({ type: "openPath", path: "shot.png", line: 3 });
+    await settle();
+    expect(opened).toHaveLength(2);
+    expect(opened[0]!.length).toBe(2);
+    expect(opened[1]!.length).toBe(2);
+  });
+
+  it("a missing file or a directory is not opened; the user is told", async () => {
+    web().send({ type: "openPath", path: "src/nope.rs" });
+    web().send({ type: "openPath", path: "src" });
+    await settle();
+    expect(opened).toEqual([]);
+    expect(warnings).toHaveLength(2);
+  });
+
+  it("an absolute path outside the project opens; malformed messages are dropped", async () => {
+    web().send({ type: "openPath", path: path.join(dir, "shot.png") });
+    web().send({ type: "openPath", path: 42 });
+    web().send({ type: "openPath", path: "" });
+    web().send({ type: "openPath", path: "src/main.rs", line: -1 });
+    web().send({ type: "openPath", path: "src/main.rs", line: 1.5 });
+    web().send({ type: "openPath", path: "src/main.rs", col: "x" });
+    web().send({ type: "openPath", path: "x".repeat(5000) });
+    await settle();
+    expect(opened).toHaveLength(1);
+    expect(warnings).toEqual([]);
   });
 });

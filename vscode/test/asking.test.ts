@@ -44,7 +44,7 @@ describe("showAsking", () => {
     await new Promise((r) => setImmediate(r));
     expect(info).toHaveBeenCalledWith("fix-bug 在等你回答", "打开");
     // 带上会话号来自哪个守护进程实例：提示可能几分钟后才被点。
-    expect(exec).toHaveBeenCalledWith("dct.open", { id: 7, label: "fix-bug", instance: 42 });
+    expect(exec).toHaveBeenCalledWith("dct.open", { id: 7, label: "fix-bug", instance: 42, dir: "/p" });
   });
 
   it("does nothing when dismissed", async () => {

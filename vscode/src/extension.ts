@@ -46,11 +46,11 @@ function toOpenTarget(arg: unknown): OpenTarget | undefined {
   if (typeof arg !== "object" || arg === null) return undefined;
   const node = arg as Partial<Node>;
   if (node.kind === "session" && node.session !== undefined && node.instance !== undefined) {
-    return { id: node.session.id, label: sessionLabel(node.session), instance: node.instance };
+    return { id: node.session.id, label: sessionLabel(node.session), instance: node.instance, dir: node.session.dir };
   }
   const t = arg as Partial<OpenTarget>;
   if (typeof t.id === "number" && typeof t.label === "string" && (typeof t.instance === "number" || t.instance === null)) {
-    return { id: t.id, label: t.label, instance: t.instance };
+    return { id: t.id, label: t.label, instance: t.instance, dir: typeof t.dir === "string" ? t.dir : undefined };
   }
   return undefined;
 }
