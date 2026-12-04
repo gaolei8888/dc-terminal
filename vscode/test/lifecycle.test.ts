@@ -294,6 +294,13 @@ describe("pollRecovery", () => {
   });
 });
 
+describe("activation", () => {
+  it("activates on startup so asking notifications work before the view is opened", () => {
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect(pkg.activationEvents).toContain("onStartupFinished");
+  });
+});
+
 describe("dct.path safety", () => {
   it("package.json declares dct.path machine-scoped and restricted in untrusted workspaces", () => {
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
