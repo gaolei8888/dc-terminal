@@ -1,0 +1,380 @@
+// 会话页：每个会话一个 WebviewPanel，里面一个 xterm.js（页面代码在 src/webview/main.ts）。
+//
+// ⛔ 所有会话页共用一条「快」连接（看板另有一条）。守护进程实例变了（重启过）：
+//    监听器里**同步**停掉每个轮询器、关掉每个页面，之后任何一条带旧会话号的
+//    `Screen`/`Input` 都不能再发；后续动作（提示、看板刷新）放到下一拍——
+//    监听器里同步发的请求会被连接的队列冲掉。
+// ⛔ 字节只来自 xterm `onData`，原样走 `Input`；这里没有按键翻译表。
+
+import * as vscode from "vscode";
+import { DaemonError } from "./daemon";
+import { t } from "./i18n";
+import type { MouseForward, Request, Response, ScreenResp, ScrollState } from "./protocol";
+import { screenToAnsi } from "./webview/ansi";
+import type { ToHost, ToWebview } from "./webview/messages";
+import { WHEEL_ROWS } from "./webview/wheel";
+
+/** 会话页用到的连接能力（`DaemonConnection` 满足它；测试里换假的）。 */
+export interface PanelConnection {
+  call(req: Request): Promise<Response>;
+  readonly onInstanceChanged: { event(listener: () => void): { dispose(): void } };
+}
+
+/** 守护进程说这个会话已经没了：`SessionEnded` / `NoSuchSession`（带不带内容都算）。 */
+export function isSessionGone(error: unknown): boolean {
+  if (!(error instanceof DaemonError)) return false;
+  const code = error.code;
+  if (typeof code === "string") return code === "SessionEnded" || code === "NoSuchSession";
+  return typeof code === "object" && code !== null && ("SessionEnded" in code || "NoSuchSession" in code);
+}
+
+/**
+ * 轮询一个会话的屏幕。上一次没回来不发下一次；间隔从上一次回来时算起。
+ * `stop` 之后不再发，也不画迟到的回答。会话结束（`Stopped` 或拒绝原因是
+ * 会话没了）→ 停下、调 `onEnded`，之后 `start` 也不再起来。其余错误照常下一拍重试
+ * （连接断了时 `DaemonConnection` 自己退避，这里不另加）。
+ */
+export class ScreenPoller {
+  private running = false;
+  private ended = false;
+  private inFlight = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly fetch: () => Promise<ScreenResp>,
+    private readonly draw: (s: ScreenResp) => void,
+    private readonly intervalMs = 60,
+    private readonly onEnded: () => void = () => undefined,
+  ) {}
+
+  get isEnded(): boolean {
+    return this.ended;
+  }
+
+  start(): void {
+    if (this.running || this.ended) return;
+    this.running = true;
+    // 还有一次在路上：等它回来再排下一次（见 tick 末尾），不叠着发。
+    if (!this.inFlight) this.schedule(0);
+  }
+
+  stop(): void {
+    this.running = false;
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private schedule(ms: number): void {
+    if (this.timer !== undefined) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.tick();
+    }, ms);
+  }
+
+  private end(): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.stop();
+    this.onEnded();
+  }
+
+  private async tick(): Promise<void> {
+    if (!this.running || this.inFlight || this.ended) return;
+    this.inFlight = true;
+    let gone = false;
+    try {
+      const s = await this.fetch();
+      if (this.running && !this.ended) this.draw(s);
+      gone = s.state === "Stopped";
+    } catch (error) {
+      gone = isSessionGone(error);
+    } finally {
+      this.inFlight = false;
+    }
+    if (gone) this.end();
+    else if (this.running && !this.ended) this.schedule(this.intervalMs);
+  }
+}
+
+export interface WheelInput {
+  up: boolean;
+  col: number;
+  row: number;
+  shift: boolean;
+  alt: boolean;
+  ctrl: boolean;
+}
+
+/**
+ * 滚轮一格该发什么，照搬终端版 `src/ui/attach.rs::wheel_action`：
+ * agent 订阅了鼠标 → `Mouse`（转给 agent）；否则有历史 → `Scroll` 滚 dct 自己的历史 3 行；
+ * 否则什么都不发。`col`/`row` 是 0 起算的 agent 画面坐标（终端版 `handle_mouse` 用
+ * crossterm 的 0 起算坐标减内容区原点；守护进程 `encode_mouse` 编码时自己加 1）。
+ */
+export function wheelRequest(id: number, scroll: ScrollState | undefined, w: WheelInput): Request | undefined {
+  if (scroll?.agent_owns) {
+    const event: MouseForward = {
+      col: w.col,
+      row: w.row,
+      kind: w.up ? "WheelUp" : "WheelDown",
+      shift: w.shift,
+      alt: w.alt,
+      ctrl: w.ctrl,
+    };
+    return { Mouse: { id, event } };
+  }
+  if (scroll === undefined || !scroll.max) return undefined;
+  return { Scroll: { id, by: { Rows: w.up ? WHEEL_ROWS : -WHEEL_ROWS } } };
+}
+
+function nonce(): string {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  let out = "";
+  for (let i = 0; i < 32; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+  return out;
+}
+
+function escapeAttr(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function fontSettings(): { family: string; size: number } {
+  const editor = vscode.workspace.getConfiguration("editor");
+  const terminal = vscode.workspace.getConfiguration("terminal.integrated");
+  const family = editor.get<string>("fontFamily") || "monospace";
+  const size = terminal.get<number>("fontSize") || editor.get<number>("fontSize") || 14;
+  return { family, size };
+}
+
+const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+export class SessionPanel {
+  private static readonly panels = new Map<number, SessionPanel>();
+  private static extensionUri: vscode.Uri | undefined;
+  private static onRestarted: (closed: number) => void = () => undefined;
+  private static conn: PanelConnection | undefined;
+  private static subscription: { dispose(): void } | undefined;
+  private static followUpQueued = false;
+  private static closedSinceFollowUp = 0;
+
+  /** 激活时调一次：插件目录（找 dist/）和「守护进程重启过」之后下一拍要做的事。 */
+  static setup(extensionUri: vscode.Uri, onRestarted: (closed: number) => void): void {
+    SessionPanel.extensionUri = extensionUri;
+    SessionPanel.onRestarted = onRestarted;
+  }
+
+  /**
+   * 换会话页共用的连接（激活时一次；Task 9 重连时再调）。已开的页面属于旧连接，全部关掉。
+   * 旧连接不归这里关。
+   */
+  static useConnection(conn: PanelConnection): void {
+    SessionPanel.subscription?.dispose();
+    SessionPanel.closeAll();
+    SessionPanel.conn = conn;
+    SessionPanel.subscription = conn.onInstanceChanged.event(() => {
+      // 同步：停轮询、关页面。之后的一切放到下一拍。
+      SessionPanel.closedSinceFollowUp += SessionPanel.closeAll();
+      if (SessionPanel.followUpQueued) return;
+      SessionPanel.followUpQueued = true;
+      setImmediate(() => {
+        SessionPanel.followUpQueued = false;
+        const closed = SessionPanel.closedSinceFollowUp;
+        SessionPanel.closedSinceFollowUp = 0;
+        SessionPanel.onRestarted(closed);
+      });
+    });
+  }
+
+  /** 关掉所有会话页，返回关了几个。幂等。 */
+  static closeAll(): number {
+    const all = [...SessionPanel.panels.values()];
+    for (const p of all) p.dispose();
+    return all.length;
+  }
+
+  /** 同一个 id 已开就把它拿到前面，不开第二个。 */
+  static open(id: number, label: string): SessionPanel {
+    const existing = SessionPanel.panels.get(id);
+    if (existing !== undefined) {
+      existing.panel.reveal();
+      return existing;
+    }
+    const conn = SessionPanel.conn;
+    const extensionUri = SessionPanel.extensionUri;
+    if (conn === undefined || extensionUri === undefined) throw new Error("SessionPanel used before setup");
+    const panel = new SessionPanel(id, label, conn, extensionUri);
+    SessionPanel.panels.set(id, panel);
+    return panel;
+  }
+
+  private readonly panel: vscode.WebviewPanel;
+  private readonly poller: ScreenPoller;
+  private readonly subscriptions: { dispose(): void }[] = [];
+  private disposed = false;
+  private ended = false;
+  private size: { rows: number; cols: number } | undefined;
+  private scroll: ScrollState | undefined;
+  /** 最近一帧发给页面的 ANSI：一样就不再发；页面重新加载后清空、重发。 */
+  private lastAnsi = "";
+
+  private constructor(
+    readonly id: number,
+    label: string,
+    private readonly conn: PanelConnection,
+    extensionUri: vscode.Uri,
+  ) {
+    const dist = vscode.Uri.joinPath(extensionUri, "dist");
+    this.panel = vscode.window.createWebviewPanel("dct.session", label, vscode.ViewColumn.Active, {
+      enableScripts: true,
+      retainContextWhenHidden: false,
+      localResourceRoots: [dist],
+    });
+    this.panel.webview.html = this.html(dist);
+
+    this.poller = new ScreenPoller(
+      () => this.fetchScreen(),
+      (s) => this.draw(s),
+      60,
+      () => this.markEnded(),
+    );
+
+    this.subscriptions.push(
+      this.panel.webview.onDidReceiveMessage((m: unknown) => this.receive(m as ToHost)),
+      this.panel.onDidChangeViewState((e) => {
+        // 看不见就停；看得见时页面会重新加载并发 `ready`，在那里再开。
+        if (!e.webviewPanel.visible) this.poller.stop();
+      }),
+      this.panel.onDidDispose(() => this.dispose()),
+    );
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    // 先停轮询（同步），再关页面。
+    this.poller.stop();
+    if (SessionPanel.panels.get(this.id) === this) SessionPanel.panels.delete(this.id);
+    for (const s of this.subscriptions.splice(0)) s.dispose();
+    this.panel.dispose();
+  }
+
+  private async fetchScreen(): Promise<ScreenResp> {
+    const resp = await this.conn.call({ Screen: { id: this.id } });
+    if (typeof resp === "object" && resp !== null && "Screen" in resp) return resp.Screen;
+    throw new Error("dct: unexpected reply to Screen");
+  }
+
+  private draw(s: ScreenResp): void {
+    if (this.disposed) return;
+    this.scroll = s.scroll;
+    // xterm 的高度就是守护进程的行数；刚改过大小、新尺寸的屏幕还没回来时，
+    // 多出来的行会被 CUP 夹到最后一行上互相覆盖——先截掉。
+    const rows = this.size?.rows;
+    const lines = rows !== undefined && s.lines.length > rows ? s.lines.slice(0, rows) : s.lines;
+    const ansi = screenToAnsi({ lines, cursor: s.cursor, cursor_hidden: s.cursor_hidden });
+    if (ansi === this.lastAnsi) return;
+    this.lastAnsi = ansi;
+    this.post({ type: "screen", ansi });
+  }
+
+  private markEnded(): void {
+    this.ended = true;
+    this.post({ type: "ended", text: t("sessionEnded") });
+  }
+
+  private post(m: ToWebview): void {
+    if (this.disposed) return;
+    void Promise.resolve(this.panel.webview.postMessage(m)).catch(() => undefined);
+  }
+
+  /** 发一条不需要回答内容的请求；失败（会话没了、连接断了）都不弹框，下一帧的 `Screen` 自会说明。 */
+  private send(req: Request): void {
+    if (this.disposed || this.ended) return;
+    void this.conn.call(req).catch(() => undefined);
+  }
+
+  private resize(rows: number, cols: number, force: boolean): void {
+    if (!force && this.size?.rows === rows && this.size.cols === cols) return;
+    this.size = { rows, cols };
+    this.send({ Resize: { id: this.id, rows, cols } });
+  }
+
+  private receive(m: ToHost): void {
+    if (this.disposed || typeof m !== "object" || m === null) return;
+    switch (m.type) {
+      case "ready":
+        if (!isInt(m.rows) || !isInt(m.cols) || m.rows === 0 || m.cols === 0) return;
+        // 页面是新加载的（retainContextWhenHidden: false）：上一帧得重发。
+        this.lastAnsi = "";
+        // 别的界面可能改过守护进程那边的大小，这里总是重发一次。
+        this.resize(m.rows, m.cols, true);
+        if (this.ended) {
+          this.post({ type: "ended", text: t("sessionEnded") });
+          // 结束前最后一帧还要画出来。
+          void this.fetchScreen().then((s) => this.draw(s), () => undefined);
+        } else {
+          this.poller.start();
+        }
+        return;
+      case "resize":
+        if (!isInt(m.rows) || !isInt(m.cols) || m.rows === 0 || m.cols === 0) return;
+        this.resize(m.rows, m.cols, false);
+        return;
+      case "input":
+        if (typeof m.data !== "string" || m.data === "") return;
+        this.send({ Input: { id: this.id, text: m.data } });
+        return;
+      case "wheel": {
+        if (!isInt(m.col) || !isInt(m.row)) return;
+        const req = wheelRequest(this.id, this.scroll, {
+          up: m.up === true,
+          col: m.col,
+          row: m.row,
+          shift: m.shift === true,
+          alt: m.alt === true,
+          ctrl: m.ctrl === true,
+        });
+        if (req !== undefined) this.send(req);
+        return;
+      }
+    }
+  }
+
+  private html(dist: vscode.Uri): string {
+    const web = this.panel.webview;
+    const n = nonce();
+    const script = web.asWebviewUri(vscode.Uri.joinPath(dist, "webview.js")).toString();
+    const css = web.asWebviewUri(vscode.Uri.joinPath(dist, "webview.css")).toString();
+    const font = fontSettings();
+    // style-src 要 'unsafe-inline'：xterm 的 DOM 渲染器运行时自己往页面里插 <style>（量行高、主题色），
+    // 那些元素带不上 nonce。脚本只放行带 nonce 的这一个文件。
+    const csp = [
+      "default-src 'none'",
+      `style-src ${web.cspSource} 'unsafe-inline'`,
+      `font-src ${web.cspSource}`,
+      `script-src 'nonce-${n}'`,
+    ].join("; ");
+    return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${escapeAttr(css)}">
+<style>
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
+  body { display: flex; flex-direction: column; background: var(--vscode-terminal-background, var(--vscode-editor-background)); }
+  #banner { display: none; padding: 4px 8px; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size);
+    background: var(--vscode-inputValidation-warningBackground, #5a4a00); color: var(--vscode-foreground); }
+  #term { flex: 1; min-height: 0; padding: 2px 0 0 4px; }
+</style>
+</head>
+<body data-font-family="${escapeAttr(font.family)}" data-font-size="${font.size}">
+<div id="banner"></div>
+<div id="term"></div>
+<script nonce="${n}" src="${escapeAttr(script)}"></script>
+</body>
+</html>`;
+  }
+}

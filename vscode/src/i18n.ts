@@ -9,6 +9,8 @@ const zh = {
   open: "打开",
   noSessions: "还没有会话",
   connecting: "正在连接 dct…",
+  sessionEnded: "会话已结束",
+  daemonRestarted: "dct 守护进程重启过，打开着的会话页已关掉。",
 } as const;
 
 export type MsgKey = keyof typeof zh;
@@ -20,6 +22,8 @@ const en: Record<MsgKey, string> = {
   open: "Open",
   noSessions: "No sessions yet",
   connecting: "Connecting to dct…",
+  sessionEnded: "Session ended",
+  daemonRestarted: "The dct daemon restarted; open session panels were closed.",
 };
 
 export function t(key: MsgKey, ...args: string[]): string {

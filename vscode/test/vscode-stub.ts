@@ -5,6 +5,12 @@ export const env = { language: "zh-cn" };
 /** 测试可替换这两个函数来观察调用。 */
 export const window = {
   showInformationMessage: (..._args: unknown[]): Thenable<string | undefined> => Promise.resolve(undefined),
+  // 类在文件后面定义；箭头函数到调用时才取，届时已经有了。
+  createWebviewPanel: (viewType: string, title: string, _column: unknown, options: unknown): FakeWebviewPanel => {
+    const p = new FakeWebviewPanel(viewType, title, options);
+    createdPanels.push(p);
+    return p;
+  },
 };
 export const commands = {
   executeCommand: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
@@ -45,3 +51,79 @@ export class EventEmitter<T> {
     this.listeners.clear();
   }
 }
+
+// ---- 会话页（Task 5）用到的部分 ----
+
+export const ViewColumn = { Active: -1, Beside: -2, One: 1 } as const;
+
+export class Uri {
+  constructor(readonly path: string) {}
+  static file(p: string): Uri {
+    return new Uri(p);
+  }
+  static joinPath(base: Uri, ...parts: string[]): Uri {
+    return new Uri([base.path, ...parts].join("/"));
+  }
+  toString(): string {
+    return `stub:${this.path}`;
+  }
+}
+
+/** 假配置：测试往 `settings` 里塞 `"section.key"` 的值。 */
+export const settings: Record<string, unknown> = {};
+export const workspace = {
+  getConfiguration: (section: string) => ({
+    get: <T>(key: string, fallback?: T): T | undefined => (settings[`${section}.${key}`] as T | undefined) ?? fallback,
+  }),
+};
+
+export class FakeWebview {
+  html = "";
+  options: unknown;
+  readonly cspSource = "stub-csp";
+  readonly posted: unknown[] = [];
+  private readonly received = new EventEmitter<unknown>();
+  readonly onDidReceiveMessage = this.received.event;
+  asWebviewUri(u: Uri): Uri {
+    return u;
+  }
+  postMessage(m: unknown): Thenable<boolean> {
+    this.posted.push(m);
+    return Promise.resolve(true);
+  }
+  /** 测试用：模拟页面发来一条消息。 */
+  send(m: unknown): void {
+    this.received.fire(m);
+  }
+}
+
+export class FakeWebviewPanel {
+  readonly webview = new FakeWebview();
+  visible = true;
+  disposed = false;
+  reveals = 0;
+  private readonly disposeEmitter = new EventEmitter<void>();
+  private readonly viewEmitter = new EventEmitter<{ webviewPanel: FakeWebviewPanel }>();
+  readonly onDidDispose = this.disposeEmitter.event;
+  readonly onDidChangeViewState = this.viewEmitter.event;
+  constructor(
+    readonly viewType: string,
+    public title: string,
+    readonly options: unknown,
+  ) {}
+  reveal(): void {
+    this.reveals += 1;
+  }
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.disposeEmitter.fire();
+  }
+  /** 测试用：切换可见性。 */
+  setVisible(v: boolean): void {
+    this.visible = v;
+    this.viewEmitter.fire({ webviewPanel: this });
+  }
+}
+
+export const createdPanels: FakeWebviewPanel[] = [];

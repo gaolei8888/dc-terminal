@@ -71,6 +71,7 @@
     "package": "npm run build && vsce package --no-dependencies"
   },
   "dependencies": {
+    "@xterm/addon-fit": "0.10.0",
     "@xterm/xterm": "5.5.0"
   },
   "devDependencies": {

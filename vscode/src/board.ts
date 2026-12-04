@@ -91,6 +91,11 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     void this.poll();
   }
 
+  /** 上一次 `List` 里的这个会话（给会话页起标题用）。 */
+  session(id: number): SessionInfo | undefined {
+    return this.sessions.find((s) => s.id === id);
+  }
+
   dispose(): void {
     this.disposed = true;
     if (this.timer !== undefined) clearInterval(this.timer);
