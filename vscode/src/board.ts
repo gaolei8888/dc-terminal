@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { AskingNotifier, sessionLabel, showAsking } from "./asking";
-import type { DaemonConnection } from "./daemon";
+import { InstanceChangedError, MismatchError, TimeoutError, type DaemonConnection } from "./daemon";
 import { t } from "./i18n";
 import type { SessionInfo, SessionState } from "./protocol";
 
@@ -58,6 +58,7 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
   private timer: ReturnType<typeof setInterval> | undefined;
   private subscription: { dispose(): void } | undefined;
   private polling = false;
+  private failures = 0;
   private refreshQueued = false;
   private disposed = false;
   private generation = 0;
@@ -72,6 +73,8 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     this.subscription?.dispose();
     this.conn = conn;
     this.generation += 1;
+    this.polling = false;
+    this.failures = 0;
     this.teardown();
     if (this.timer !== undefined) this.listen();
     void this.poll();
@@ -113,6 +116,7 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
   private teardown(): void {
     this.sessions = [];
     this.status = undefined;
+    this.failures = 0;
     this.notifier = new AskingNotifier();
     if (!this.disposed) this.changed.fire(undefined);
   }
@@ -125,25 +129,43 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
       const resp = await this.conn.call("List");
       if (this.disposed || gen !== this.generation) return;
       if (typeof resp === "object" && "Sessions" in resp) {
+        this.failures = 0;
         this.status = "ok";
         this.sessions = resp.Sessions.filter((s) => s.machine === undefined || s.machine === "");
         showAsking(this.sessions, this.notifier.update(this.sessions));
+      } else {
+        // 答的不是会话列表：当一次失败，和超时一样连续两次才显示「没运行」。
+        this.fail(true);
       }
-    } catch {
+    } catch (error) {
       if (this.disposed || gen !== this.generation) return;
-      const k = this.conn.state().kind;
-      this.status = k === "mismatch" ? "mismatch" : "down";
-      this.sessions = [];
+      // 实例变了：onInstanceChanged 已清理并排了下一拍的重新拉取，这里不碰状态。
+      if (error instanceof InstanceChangedError) return;
+      if (error instanceof MismatchError || this.conn.state().kind === "mismatch") {
+        this.status = "mismatch";
+        this.sessions = [];
+      } else {
+        this.fail(error instanceof TimeoutError);
+      }
     } finally {
-      this.polling = false;
+      if (gen === this.generation) this.polling = false;
     }
     if (!this.disposed && gen === this.generation) this.changed.fire(undefined);
+  }
+
+  /** 超时 / 非会话回答：留着上次的列表，连续第二次才显示 down。其余失败立刻 down。 */
+  private fail(soft: boolean): void {
+    this.failures += 1;
+    if (soft && this.failures < 2) return;
+    this.status = "down";
+    this.sessions = [];
   }
 
   getChildren(node?: Node): Node[] {
     if (node === undefined) {
       if (this.status === "down") return [{ kind: "info", text: t("daemonDown") }];
       if (this.status === "mismatch") return [{ kind: "info", text: t("versionMismatch") }];
+      if (this.status === undefined && this.sessions.length === 0) return [{ kind: "info", text: t("connecting") }];
       if (this.status === "ok" && this.sessions.length === 0) return [{ kind: "info", text: t("noSessions") }];
       return groupSessions(this.sessions).map((g) => ({ kind: "project", dir: g.dir, sessions: g.sessions }));
     }

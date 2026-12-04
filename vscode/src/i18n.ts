@@ -8,6 +8,7 @@ const zh = {
   asking: "{0} 在等你回答",
   open: "打开",
   noSessions: "还没有会话",
+  connecting: "正在连接 dct…",
 } as const;
 
 export type MsgKey = keyof typeof zh;
@@ -18,6 +19,7 @@ const en: Record<MsgKey, string> = {
   asking: "{0} is waiting for your answer",
   open: "Open",
   noSessions: "No sessions yet",
+  connecting: "Connecting to dct…",
 };
 
 export function t(key: MsgKey, ...args: string[]): string {

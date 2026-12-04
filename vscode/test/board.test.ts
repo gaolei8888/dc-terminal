@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardProvider, groupSessions, sessionLabel, stateIcon } from "../src/board";
-import { DaemonDownError, Emitter, type ConnState, type DaemonConnection } from "../src/daemon";
+import { DaemonDownError, Emitter, InstanceChangedError, MismatchError, TimeoutError, type ConnState, type DaemonConnection } from "../src/daemon";
+import * as vscode from "vscode";
 import type { Request, Response, SessionInfo, SessionState } from "../src/protocol";
 
 const s = (id: number, dir: string, last: number, extra: Partial<SessionInfo> = {}): SessionInfo => ({
@@ -37,11 +38,17 @@ class FakeConn {
   st: ConnState = { kind: "ok" };
   list: SessionInfo[] = [];
   fail = false;
+  failWith: Error | undefined;
+  hang = false;
+  reply: Response | undefined;
   calls: Request[] = [];
   state() { return this.st; }
   async call(req: Request): Promise<Response> {
     this.calls.push(req);
+    if (this.hang) return new Promise<Response>(() => undefined);
+    if (this.failWith) throw this.failWith;
     if (this.fail) throw new DaemonDownError();
+    if (this.reply) return this.reply;
     return { Sessions: this.list };
   }
 }
@@ -111,7 +118,7 @@ describe("BoardProvider", () => {
     c.onInstanceChanged.fire();
     c.onInstanceChanged.fire();
     expect(c.calls.length).toBe(before); // no call inside listener
-    expect(b.getChildren()).toEqual([]);
+    expect(b.getChildren().map((n) => n.kind)).toEqual(["info"]); // connecting
     await vi.advanceTimersByTimeAsync(0); // runs the deferred (fake) setImmediate
     await flush();
     expect(c.calls.length).toBe(before + 1);
@@ -130,5 +137,110 @@ describe("BoardProvider", () => {
     expect(c2.calls).toEqual(["List"]);
     expect(b.getChildren()).toHaveLength(1);
     b.dispose();
+  });
+
+  it("InstanceChangedError leaves status alone (no false down row)", async () => {
+    const c = new FakeConn();
+    c.list = [s(1, "/a", 1)];
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    c.failWith = new InstanceChangedError(1, 2);
+    await vi.advanceTimersByTimeAsync(1000);
+    const rows = b.getChildren();
+    expect(rows[0]!.kind).toBe("project");
+    expect(rows).toHaveLength(1);
+    b.dispose();
+  });
+
+  it("one TimeoutError keeps sessions; two in a row show down", async () => {
+    const c = new FakeConn();
+    c.list = [s(1, "/a", 1)];
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    c.failWith = new TimeoutError(5000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getChildren()[0]!.kind).toBe("project");
+    await vi.advanceTimersByTimeAsync(1000);
+    const rows = b.getChildren();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.kind).toBe("info");
+    b.dispose();
+  });
+
+  it("DaemonDownError is down immediately; MismatchError is mismatch", async () => {
+    const c = new FakeConn();
+    c.list = [s(1, "/a", 1)];
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    c.failWith = new DaemonDownError();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getChildren()[0]!.kind).toBe("info");
+    c.failWith = new MismatchError(1);
+    c.st = { kind: "mismatch", daemon: 1 };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getTreeItem(b.getChildren()[0]!).label).toContain("restart");
+    b.dispose();
+  });
+
+  it("shows a connecting row while status is unknown", async () => {
+    const c = new FakeConn();
+    c.hang = true;
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    const rows = b.getChildren();
+    expect(rows).toHaveLength(1);
+    expect(b.getTreeItem(rows[0]!).label).toBe("正在连接 dct…");
+    b.dispose();
+  });
+
+  it("non-Sessions reply counts as a failed poll (keeps last once, down on second)", async () => {
+    const c = new FakeConn();
+    c.list = [s(1, "/a", 1)];
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    c.reply = "Ok";
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getChildren()[0]!.kind).toBe("project");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getChildren()[0]!.kind).toBe("info");
+    b.dispose();
+  });
+
+  it("setConnection polls the new connection immediately even if the old call hangs", async () => {
+    const c1 = new FakeConn();
+    c1.hang = true;
+    const c2 = new FakeConn();
+    const b = new BoardProvider(asConn(c1));
+    b.start();
+    await flush();
+    b.setConnection(asConn(c2));
+    expect(c2.calls).toEqual(["List"]);
+    b.dispose();
+  });
+
+  it("asking notifier is reset on instance change", async () => {
+    const orig = vscode.window.showInformationMessage;
+    const info = vi.fn(async () => undefined);
+    vscode.window.showInformationMessage = info as unknown as typeof orig;
+    try {
+      const c = new FakeConn();
+      c.list = [s(1, "/a", 1, { state: "Asking" })];
+      const b = new BoardProvider(asConn(c));
+      b.start();
+      await flush();
+      expect(info).toHaveBeenCalledTimes(1);
+      c.onInstanceChanged.fire();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(info).toHaveBeenCalledTimes(2);
+      b.dispose();
+    } finally {
+      vscode.window.showInformationMessage = orig;
+    }
   });
 });
