@@ -124,7 +124,8 @@ describe("errorText", () => {
     const git = errorText({ Git: "fatal: not a repository" });
     const start = errorText({ CannotStart: "claude" });
     for (const text of [login, git, start]) {
-      expect(text).not.toContain(t("genericError"));
+      // 兜底的样子是「操作失败： {JSON}」；git 那句自己就叫「git 操作失败：…」，所以只看开头。
+      expect(text.startsWith(t("genericError"))).toBe(false);
       expect(text).not.toContain("{");
     }
     expect(login).toContain("claude login");
