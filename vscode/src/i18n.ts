@@ -1,9 +1,13 @@
 import * as vscode from "vscode";
 
 // 所有用户可见文案放这一处。中文为主，`vscode.env.language` 不以 zh 开头时用英文。
+// `{0}` 是 `t()` 的参数占位。
 const zh = {
   daemonDown: "dct 守护进程没有运行。在终端里执行 dct 启动它。",
   versionMismatch: "dct 守护进程的协议版本和插件对不上。在终端里执行 dct restart。",
+  asking: "{0} 在等你回答",
+  open: "打开",
+  noSessions: "还没有会话",
 } as const;
 
 export type MsgKey = keyof typeof zh;
@@ -11,8 +15,12 @@ export type MsgKey = keyof typeof zh;
 const en: Record<MsgKey, string> = {
   daemonDown: "The dct daemon is not running. Run dct in a terminal to start it.",
   versionMismatch: "The dct daemon speaks a different protocol version than this extension. Run dct restart in a terminal.",
+  asking: "{0} is waiting for your answer",
+  open: "Open",
+  noSessions: "No sessions yet",
 };
 
-export function t(key: MsgKey): string {
-  return (vscode.env.language.toLowerCase().startsWith("zh") ? zh : en)[key];
+export function t(key: MsgKey, ...args: string[]): string {
+  const text = (vscode.env.language.toLowerCase().startsWith("zh") ? zh : en)[key];
+  return text.replace(/\{(\d+)\}/g, (m, i: string) => args[Number(i)] ?? m);
 }

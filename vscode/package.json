@@ -34,6 +34,34 @@
           "name": "dct"
         }
       ]
+    },
+    "commands": [
+      {
+        "command": "dct.open",
+        "title": "dct: Open Session",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "dct.refresh",
+        "title": "dct: Refresh",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "dct.refresh",
+          "when": "view == dct.board",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "dct.open",
+          "when": "view == dct.board && viewItem =~ /^session\\./",
+          "group": "inline"
+        }
+      ]
     }
   },
   "scripts": {
