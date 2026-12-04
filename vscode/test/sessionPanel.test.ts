@@ -265,6 +265,20 @@ describe("SessionPanel", () => {
     expect(html).toContain("default-src 'none'");
   });
 
+  it("the CSP nonce comes from a CSPRNG, not Math.random", () => {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      SessionPanel.open({ id: 3, label: "a", instance: 7 });
+      SessionPanel.open({ id: 4, label: "b", instance: 7 });
+    } finally {
+      spy.mockRestore();
+    }
+    const nonceOf = (i: number) => /script-src 'nonce-([A-Za-z0-9+/=_-]+)'/.exec(stub.createdPanels[i]!.webview.html)?.[1];
+    expect(nonceOf(0)).toBeTruthy();
+    expect(nonceOf(0)!.length).toBeGreaterThanOrEqual(22);
+    expect(nonceOf(0)).not.toBe(nonceOf(1));
+  });
+
   it("on ready: sends Resize first, then polls Screen and posts ANSI", async () => {
     SessionPanel.open({ id: 3, label: "claude", instance: 7 });
     ready(0, 30, 100);

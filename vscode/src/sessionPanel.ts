@@ -10,6 +10,7 @@
 // ⛔ 字节只来自 xterm `onData`，原样走 `Input`；这里没有按键翻译表。
 // ⛔ 粘贴 / 拖放送进会话的字同样只走本页的 `send()`（带实例检查），不直接碰连接。
 
+import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import * as vscode from "vscode";
 import type { OpenTarget } from "./asking";
@@ -156,11 +157,9 @@ export function scrollHint(scroll: ScrollState | undefined): string | undefined 
   return t("scrolledUp", String(offset));
 }
 
+/** CSP 的 nonce：128 位，来自系统的安全随机数（不是 Math.random）。 */
 function nonce(): string {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  let out = "";
-  for (let i = 0; i < 32; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
-  return out;
+  return randomBytes(16).toString("hex");
 }
 
 function escapeAttr(s: string): string {
