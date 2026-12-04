@@ -38,6 +38,14 @@ export class DaemonDownError extends Error {
   }
 }
 
+/** 回答不是合法 JSON。连接已经丢掉。 */
+class UnreadableReplyError extends DaemonDownError {
+  constructor() {
+    super("dct daemon sent an unreadable reply");
+    this.name = "UnreadableReplyError";
+  }
+}
+
 /** 重连上的是另一个守护进程（重启过）。这一次请求没有发出去。 */
 export class InstanceChangedError extends Error {
   constructor(readonly previous: number | null, readonly current: number | null) {
@@ -129,6 +137,8 @@ export class DaemonConnection {
   private readonly open: (socketPath: string) => net.Socket;
 
   private live: Live | undefined;
+  /** 正在握手、还没交给 `live` 的那条（`close()` 也要能把它关掉）。 */
+  private handshaking: Live | undefined;
   private readonly queue: Job[] = [];
   private busy = false;
   private closed = false;
@@ -165,6 +175,7 @@ export class DaemonConnection {
     this.closed = true;
     this.current = { kind: "down" };
     this.drop(this.live, new DaemonDownError("dct connection closed"));
+    this.drop(this.handshaking, new DaemonDownError("dct connection closed"));
     for (const job of this.queue.splice(0)) job.reject(new DaemonDownError("dct connection closed"));
     this.onInstanceChanged.dispose();
   }
@@ -178,8 +189,9 @@ export class DaemonConnection {
           job.resolve(await this.run(job));
         } catch (error) {
           job.reject(error);
-          // 守护进程卡住了：排在后面的不再挨个等满超时。
-          if (error instanceof TimeoutError) {
+          // 超时：守护进程卡住了，排在后面的不再挨个等满超时。
+          // 实例变了：排在后面的请求都是冲着旧实例的会话号去的，一条也不能发进新守护进程。
+          if (error instanceof TimeoutError || error instanceof InstanceChangedError) {
             for (const queued of this.queue.splice(0)) queued.reject(error);
           }
         }
@@ -193,6 +205,7 @@ export class DaemonConnection {
     if (this.closed) throw new DaemonDownError("dct connection closed");
     if (this.current.kind === "mismatch") throw new MismatchError(this.current.daemon);
     const live = await this.ready();
+    if (this.closed) throw new DaemonDownError("dct connection closed");
     const resp = await this.exchange(live, job.req, job.timeoutMs);
     if (typeof resp === "object" && resp !== null && "Error" in resp) throw new DaemonError(resp.Error);
     return resp;
@@ -218,11 +231,23 @@ export class DaemonConnection {
     }
     this.failures = 0;
     this.retryAt = 0;
+    if (this.closed) {
+      // 连的时候 close() 了：这条新 socket 没人会再管，当场关掉。
+      this.drop(live);
+      throw new DaemonDownError("dct connection closed");
+    }
 
     let id: number | null;
+    this.handshaking = live;
     try {
-      const hello = await this.exchange(live, "Hello", this.timeoutMs);
-      const protocol = helloProtocol(hello);
+      let hello: Response | undefined;
+      try {
+        hello = await this.exchange(live, "Hello", this.timeoutMs);
+      } catch (error) {
+        // 答不上 Hello（连 JSON 都不是）同样是「不是同一份源码编出来的」。
+        if (!(error instanceof UnreadableReplyError)) throw error;
+      }
+      const protocol = hello === undefined ? undefined : helloProtocol(hello);
       if (protocol !== PROTOCOL_VERSION) {
         // 老到不认识 Hello 的守护进程只会回一句错误；答不上来本身就是「版本不符」。
         this.current = { kind: "mismatch", daemon: protocol ?? 0 };
@@ -233,6 +258,12 @@ export class DaemonConnection {
       this.drop(live);
       if (!(error instanceof MismatchError)) this.current = { kind: "down" };
       throw error;
+    } finally {
+      this.handshaking = undefined;
+    }
+    if (this.closed || live.closed) {
+      this.drop(live);
+      throw new DaemonDownError("dct connection closed");
     }
 
     this.live = live;
@@ -311,7 +342,7 @@ export class DaemonConnection {
       return decodeResponse(line);
     } catch {
       this.drop(live);
-      throw new DaemonDownError("dct daemon sent an unreadable reply");
+      throw new UnreadableReplyError();
     }
   }
 

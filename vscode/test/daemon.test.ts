@@ -34,6 +34,15 @@ function connect(socketPath: string, options: ConstructorParameters<typeof Daemo
 function screenId(request: unknown): number | undefined {
   return (request as { Screen?: { id?: number } } | null)?.Screen?.id;
 }
+/** 条件等待：每 5ms 看一次，最多 2s。 */
+async function until(check: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("condition not met within 2s");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
 const echoScreen = (request: unknown): unknown => {
   const id = screenId(request);
   return id === undefined ? undefined : { Created: { id } };
@@ -208,6 +217,58 @@ describe("DaemonConnection", () => {
     // 排在后面的那条从没被发出去。
     expect(daemon.received.filter((r) => screenId(r) === 2)).toEqual([]);
     await expect(conn.call({ Screen: { id: 3 } }, 1000)).resolves.toEqual({ Created: { id: 3 } });
+  });
+
+  test("calls queued behind an instance change are refused and never sent", async () => {
+    const daemon = await fake({ instance: 7, reply: echoScreen });
+    const conn = connect(daemon.socketPath);
+    await conn.call("List");
+    await daemon.stop();
+    await daemon.start({ instance: 8, reply: echoScreen });
+    const before = daemon.received.length;
+    const results = await Promise.all(
+      [3, 3, 3].map((id) => conn.call({ Screen: { id } }).catch((e: unknown) => e)),
+    );
+    // 客户端要是还没察觉旧连接断了，第一条会在旧 socket 上失败（DaemonDownError，照实报）；
+    // 其余的必然排在重连后面，全部因实例变了被拒。
+    const changed = results.filter((r) => r instanceof InstanceChangedError).length;
+    expect(changed).toBeGreaterThanOrEqual(2);
+    for (const r of results) {
+      expect(r instanceof InstanceChangedError || r instanceof DaemonDownError).toBe(true);
+    }
+    // 新守护进程一条 Screen 都没收到。
+    expect(daemon.received.slice(before)).toEqual(["Hello", "Instance"]);
+    await expect(conn.call({ Screen: { id: 4 } })).resolves.toEqual({ Created: { id: 4 } });
+  });
+
+  test("close during the dial never sends the request and closes the socket", async () => {
+    const daemon = await fake();
+    const conn = new DaemonConnection(daemon.socketPath);
+    const pending = conn.call("List");
+    conn.close();
+    await expect(pending).rejects.toBeInstanceOf(DaemonDownError);
+    await until(() => daemon.accepted() === 1 && daemon.connections() === 0);
+    expect(daemon.received).toEqual([]);
+  });
+
+  test("close during the handshake never sends the request and closes the socket", async () => {
+    const daemon = await fake({ delayMs: (r) => (r === "Hello" ? 50 : 0) });
+    const conn = new DaemonConnection(daemon.socketPath);
+    const pending = conn.call("List");
+    await until(() => daemon.received.includes("Hello"));
+    conn.close();
+    await expect(pending).rejects.toBeInstanceOf(DaemonDownError);
+    await until(() => daemon.connections() === 0);
+    await new Promise((r) => setTimeout(r, 60)); // 让迟到的 Hello 回答有机会到（它不该触发任何发送）
+    expect(daemon.received).toEqual(["Hello"]);
+  });
+
+  test("a Hello reply that is not JSON is a mismatch", async () => {
+    const daemon = await fake({ raw: (r) => (r === "Hello" ? "error: unknown variant `Hello`" : undefined) });
+    const conn = connect(daemon.socketPath);
+    await expect(conn.call("List")).rejects.toBeInstanceOf(MismatchError);
+    expect(conn.state()).toEqual({ kind: "mismatch", daemon: 0 });
+    expect(daemon.received).toEqual(["Hello"]);
   });
 
   test("close rejects later calls and drops the socket", async () => {

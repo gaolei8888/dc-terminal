@@ -16,6 +16,8 @@ export interface FakeOptions {
   instance?: number;
   /** 自定义回答；返回 `undefined` 走默认回答。 */
   reply?: (request: unknown) => unknown;
+  /** 原样回一行（不经 JSON.stringify），拿来造坏回答；返回 `undefined` 走 `reply`/默认。 */
+  raw?: (request: unknown) => string | undefined;
   /** 这一条晚多久才回（毫秒）。 */
   delayMs?: (request: unknown) => number;
 }
@@ -26,6 +28,8 @@ export interface FakeDaemon {
   readonly received: unknown[];
   /** 一共接受过几条连接（跨重启累计）。 */
   accepted(): number;
+  /** 现在还开着几条连接。 */
+  connections(): number;
   /** 停掉服务并断开所有连接；socket 文件随之消失。目录保留，方便原地重开。 */
   stop(): Promise<void>;
   /** 在同一路径重新起服务（可换选项，比如换开机编号）。 */
@@ -73,7 +77,7 @@ export async function startFakeDaemon(initial: FakeOptions = {}): Promise<FakeDa
           if (line.trim() === "") continue;
           const request = JSON.parse(line) as unknown;
           received.push(request);
-          const reply = `${JSON.stringify(answer(request))}\n`;
+          const reply = `${options.raw?.(request) ?? JSON.stringify(answer(request))}\n`;
           const wait = options.delayMs?.(request) ?? 0;
           if (wait <= 0) socket.write(reply);
           else setTimeout(() => !socket.destroyed && socket.write(reply), wait);
@@ -100,6 +104,7 @@ export async function startFakeDaemon(initial: FakeOptions = {}): Promise<FakeDa
     socketPath,
     received,
     accepted: () => accepted,
+    connections: () => open.size,
     stop,
     start: (options = {}) => listen(options),
     async dispose() {
