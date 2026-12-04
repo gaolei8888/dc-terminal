@@ -28,11 +28,15 @@ const WORD = /\S+/g;
 function hasKnownExtension(path: string): boolean {
   const base = path.slice(path.lastIndexOf("/") + 1);
   const dot = base.lastIndexOf(".");
-  return dot > 0 && EXTENSIONS.has(base.slice(dot + 1).toLowerCase());
+  return (dot > 0 || (dot === 0 && base.length > 1 && path.includes("/"))) && EXTENSIONS.has(base.slice(dot + 1).toLowerCase());
 }
 
 function looksLikePath(path: string): boolean {
-  if (path.startsWith("/")) return path.length > 1 && !path.startsWith("//");
+  if (path.startsWith("/")) {
+    // `/help`、`/clear` 这类斜杠命令不算：要有第二段，或者带已知扩展名。
+    if (path.length < 2 || path.startsWith("//")) return false;
+    return path.indexOf("/", 1) > 0 || hasKnownExtension(path);
+  }
   if (path.startsWith("~/")) return path.length > 2;
   if (path.startsWith("./") || path.startsWith("../")) return path.replace(/^(\.\.?\/)+/, "") !== "";
   return path.includes("/") && hasKnownExtension(path);

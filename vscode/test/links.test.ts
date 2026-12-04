@@ -50,6 +50,16 @@ describe("findPaths", () => {
     expect(findPaths("// comment / more")).toEqual([]);
   });
 
+  it("slash commands are not paths; real absolute paths still are", () => {
+    expect(findPaths("try /help or /clear then /compact")).toEqual([]);
+    expect(findPaths("/etc/hosts /tmp/a.png /x.md").map((x) => x.path)).toEqual(["/etc/hosts", "/tmp/a.png", "/x.md"]);
+  });
+
+  it("dotfiles count when there is a directory part", () => {
+    expect(findPaths("see config/.env:2").map((x) => [x.path, x.line])).toEqual([["config/.env", 2]]);
+    expect(findPaths("a .env b")).toEqual([]);
+  });
+
   it("CJK before the path is not part of it; CJK in the path is", () => {
     const r = findPaths("见src/main.rs，还有/tmp/文档.md。");
     expect(r.map((x) => x.path)).toEqual(["src/main.rs", "/tmp/文档.md"]);
