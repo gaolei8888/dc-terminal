@@ -18,6 +18,6 @@ execFileSync("node", [join(root, "esbuild.mjs")], { cwd: root, stdio: "inherit" 
 const vsce = join(root, "node_modules", ".bin", "vsce");
 execFileSync(
   vsce,
-  ["package", version, "--no-dependencies", "--no-update-package-json", "--allow-missing-repository", "--out", `dct-${version}.vsix`],
+  ["package", version, "--no-dependencies", "--no-update-package-json", "--allow-missing-repository", "--no-rewrite-relative-links", "--out", `dct-${version}.vsix`],
   { cwd: root, stdio: "inherit" },
 );
