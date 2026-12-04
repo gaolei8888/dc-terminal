@@ -71,3 +71,11 @@ export function dropPaths(uriList: string, toPath: (uri: string) => string | und
   }
   return out;
 }
+
+/**
+ * 拖进来的路径能不能原样写进输入框。带控制字符（`\r`/`\n` 会提前把 agent 的输入提交掉，
+ * 后面半截变成一句新的话）或双引号（`pathAsInput` 的引号包不住）的一律不收。
+ */
+export function isSafeDropPath(p: string): boolean {
+  return !/[\x00-\x1f\x7f"]/.test(p);
+}

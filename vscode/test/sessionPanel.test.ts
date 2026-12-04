@@ -512,6 +512,33 @@ describe("SessionPanel copy / paste / drop", () => {
     expect(inputs()).toHaveLength(1);
   });
 
+  it("dropped paths with a line break or other control char, or a quote, are skipped with a warning", async () => {
+    web().send({
+      type: "drop",
+      uriList: "file:///tmp/a%0Drm%20-rf%20~.png\nfile:///tmp/b%0Aecho.png\nfile:///tmp/q%22x.png\nfile:///tmp/t%09.png\nfile:///tmp/ok.png\n",
+    });
+    await flush();
+    expect(inputs()).toEqual([{ Input: { id: 3, text: "/tmp/ok.png " } }]);
+    expect(warnings).toHaveLength(1);
+    web().send({ type: "drop", uriList: "file:///tmp/a%0D.png" });
+    await flush();
+    expect(inputs()).toHaveLength(1);
+    expect(warnings).toHaveLength(2);
+  });
+
+  it("Enter from xterm goes in as an empty Input (the daemon's Enter: checkpoint + Working)", async () => {
+    web().send({ type: "input", data: "\r" });
+    web().send({ type: "input", data: "a\r" });
+    web().send({ type: "input", data: "\x1b\r" });
+    web().send({ type: "input", data: "" });
+    await flush();
+    expect(inputs()).toEqual([
+      { Input: { id: 3, text: "" } },
+      { Input: { id: 3, text: "a\r" } },
+      { Input: { id: 3, text: "\x1b\r" } },
+    ]);
+  });
+
   it("after the session ended nothing is pasted or dropped", async () => {
     conn.screen = screen("Stopped");
     await settle(150);

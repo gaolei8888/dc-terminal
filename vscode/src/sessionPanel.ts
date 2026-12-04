@@ -14,7 +14,7 @@ import * as vscode from "vscode";
 import type { OpenTarget } from "./asking";
 import { DaemonError } from "./daemon";
 import { t } from "./i18n";
-import { dropPaths, pathAsInput, savePastedImage, toBytes } from "./paste";
+import { dropPaths, isSafeDropPath, pathAsInput, savePastedImage, toBytes } from "./paste";
 import type { MouseForward, Request, Response, ScreenResp, ScrollState } from "./protocol";
 import { screenToAnsi } from "./webview/ansi";
 import { MAX_DROP_CHARS, MAX_IMAGE_BYTES, MAX_PASTE_CHARS } from "./webview/clipboard";
@@ -372,7 +372,10 @@ export class SessionPanel {
         return;
       case "input":
         if (typeof m.data !== "string" || m.data === "") return;
-        this.send({ Input: { id: this.id, text: m.data } });
+        // 守护进程的「回车」是空的 `Input`（拍撤销快照、翻成干活中，再写 \r；终端版
+        // `key_to_input` 把 Enter 翻成空串）。xterm 的 Enter 是单独一个 "\r"：只换这一种，
+        // 别的字节原样送（这不是按键表，只是对齐守护进程的约定）。
+        this.send({ Input: { id: this.id, text: m.data === "\r" ? "" : m.data } });
         return;
       case "wheel": {
         if (!isInt(m.col) || !isInt(m.row)) return;
@@ -408,7 +411,12 @@ export class SessionPanel {
       case "drop": {
         if (typeof m.uriList !== "string" || m.uriList.length > MAX_DROP_CHARS) return;
         // 拖进来的是已有的文件：不复制，直接送路径。
-        const text = dropPaths(m.uriList, fileUriToPath).map(pathAsInput).join("");
+        const paths = dropPaths(m.uriList, fileUriToPath);
+        const safe = paths.filter(isSafeDropPath);
+        if (safe.length < paths.length) {
+          void Promise.resolve(vscode.window.showWarningMessage(t("dropPathUnsafe"))).catch(() => undefined);
+        }
+        const text = safe.map(pathAsInput).join("");
         if (text !== "") this.send({ Input: { id: this.id, text } });
         return;
       }
