@@ -95,6 +95,26 @@ describe("BoardProvider", () => {
     b.dispose();
   });
 
+  it("rows keep the instance of the list their project node came from", async () => {
+    const c = new FakeConn();
+    c.list = [s(1, "/w/app", 5)];
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    const [oldProj] = b.getChildren(); // 实例 7 的列表
+    c.inst = 8;
+    c.list = [s(1, "/w/app", 6, { tag: "other" })];
+    await vi.advanceTimersByTimeAsync(1000); // 下一次 List 来自实例 8
+    // VS Code 这时才展开旧的项目节点：它的行必须还是实例 7。
+    const rows = b.getChildren(oldProj);
+    expect(rows[0]).toMatchObject({ kind: "session", instance: 7 });
+    expect(b.getTreeItem(rows[0]!).command?.arguments).toEqual([{ id: 1, label: "claude", instance: 7 }]);
+    // 新建的顶层用新实例。
+    const [newProj] = b.getChildren();
+    expect(b.getChildren(newProj)[0]).toMatchObject({ instance: 8 });
+    b.dispose();
+  });
+
   it("shows a single info row when down or mismatched", async () => {
     const c = new FakeConn();
     c.fail = true;

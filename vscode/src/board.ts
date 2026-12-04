@@ -39,7 +39,8 @@ export function stateIcon(s: SessionState): string {
 
 export type Node =
   | { kind: "info"; text: string }
-  | { kind: "project"; dir: string; sessions: SessionInfo[] }
+  /** `instance`：在建这个节点那一刻随 `sessions` 一起拿下，展开时原样传给每一行。 */
+  | { kind: "project"; dir: string; sessions: SessionInfo[]; instance: number | null }
   /** `instance`：这一行来自的 `List` 是在哪个守护进程实例上拿到的。 */
   | { kind: "session"; session: SessionInfo; instance: number | null };
 
@@ -174,10 +175,12 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
       if (this.status === "mismatch") return [{ kind: "info", text: t("versionMismatch") }];
       if (this.status === undefined && this.sessions.length === 0) return [{ kind: "info", text: t("connecting") }];
       if (this.status === "ok" && this.sessions.length === 0) return [{ kind: "info", text: t("noSessions") }];
-      return groupSessions(this.sessions).map((g) => ({ kind: "project", dir: g.dir, sessions: g.sessions }));
+      const instance = this.instance;
+      return groupSessions(this.sessions).map((g) => ({ kind: "project", dir: g.dir, sessions: g.sessions, instance }));
     }
     if (node.kind === "project") {
-      return node.sessions.map((session) => ({ kind: "session", session, instance: this.instance }));
+      // ⛔ 不能读 this.instance：VS Code 可能在下一次 List（换了实例）之后才展开这个旧节点。
+      return node.sessions.map((session) => ({ kind: "session", session, instance: node.instance }));
     }
     return [];
   }
