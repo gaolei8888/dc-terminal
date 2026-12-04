@@ -45,10 +45,44 @@
         "command": "dct.refresh",
         "title": "dct: Refresh",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "dct.newSession",
+        "title": "dct: New Session",
+        "icon": "$(add)"
+      },
+      {
+        "command": "dct.stop",
+        "title": "dct: Stop Session",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "dct.undo",
+        "title": "dct: Undo (Roll Back to Checkpoint)",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "dct.diff",
+        "title": "dct: Show Changes",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "dct.kill",
+        "title": "dct: End Session",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "dct.openDiffFile",
+        "title": "dct: Open Changed File"
       }
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "dct.newSession",
+          "when": "view == dct.board",
+          "group": "navigation@0"
+        },
         {
           "command": "dct.refresh",
           "when": "view == dct.board",
@@ -60,6 +94,48 @@
           "command": "dct.open",
           "when": "view == dct.board && viewItem =~ /^session\\./",
           "group": "inline"
+        },
+        {
+          "command": "dct.stop",
+          "when": "view == dct.board && viewItem =~ /^session\\./",
+          "group": "1_session@1"
+        },
+        {
+          "command": "dct.undo",
+          "when": "view == dct.board && viewItem == session.agent",
+          "group": "1_session@2"
+        },
+        {
+          "command": "dct.diff",
+          "when": "view == dct.board && viewItem == session.agent",
+          "group": "1_session@3"
+        },
+        {
+          "command": "dct.kill",
+          "when": "view == dct.board && viewItem =~ /^session\\./",
+          "group": "9_danger@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "dct.stop",
+          "when": "false"
+        },
+        {
+          "command": "dct.kill",
+          "when": "false"
+        },
+        {
+          "command": "dct.undo",
+          "when": "false"
+        },
+        {
+          "command": "dct.diff",
+          "when": "false"
+        },
+        {
+          "command": "dct.openDiffFile",
+          "when": "false"
         }
       ]
     }

@@ -58,7 +58,11 @@ export class EventEmitter<T> {
 export const ViewColumn = { Active: -1, Beside: -2, One: 1 } as const;
 
 export class Uri {
+  readonly scheme = "file";
   constructor(readonly path: string) {}
+  get fsPath(): string {
+    return this.path;
+  }
   static file(p: string): Uri {
     return new Uri(p);
   }
@@ -73,6 +77,7 @@ export class Uri {
 /** 假配置：测试往 `settings` 里塞 `"section.key"` 的值。 */
 export const settings: Record<string, unknown> = {};
 export const workspace = {
+  workspaceFolders: undefined as { uri: Uri }[] | undefined,
   getConfiguration: (section: string) => ({
     get: <T>(key: string, fallback?: T): T | undefined => (settings[`${section}.${key}`] as T | undefined) ?? fallback,
   }),
@@ -162,3 +167,10 @@ export class Range {
     this.end = new Position(el, ec);
   }
 }
+
+// ---- 会话命令（Task 8） ----
+Object.assign(window, {
+  showErrorMessage: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
+  showQuickPick: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
+  showOpenDialog: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
+});

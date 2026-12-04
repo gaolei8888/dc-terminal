@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { AskingNotifier, sessionLabel, showAsking, type OpenTarget } from "./asking";
 import { InstanceChangedError, MismatchError, TimeoutError, type DaemonConnection } from "./daemon";
 import { t } from "./i18n";
-import type { SessionInfo, SessionState } from "./protocol";
+import type { FileStat, SessionInfo, SessionState } from "./protocol";
 
 export { sessionLabel };
 
@@ -42,7 +42,18 @@ export type Node =
   /** `instance`：在建这个节点那一刻随 `sessions` 一起拿下，展开时原样传给每一行。 */
   | { kind: "project"; dir: string; sessions: SessionInfo[]; instance: number | null }
   /** `instance`：这一行来自的 `List` 是在哪个守护进程实例上拿到的。 */
-  | { kind: "session"; session: SessionInfo; instance: number | null };
+  | { kind: "session"; session: SessionInfo; instance: number | null }
+  /** 「看改动」那一次 `Diff` 的一个文件（快照，展开 / 刷新都不会再调 `Diff`）。 */
+  | { kind: "diffFile"; dir: string; file: FileStat; instance: number | null; sessionId: number };
+
+interface DiffSnapshot {
+  instance: number;
+  id: number;
+  dir: string;
+  files: FileStat[];
+}
+
+const diffKey = (instance: number | null, id: number): string => `${String(instance)}:${id}`;
 
 type Status = "ok" | "down" | "mismatch";
 
@@ -66,6 +77,11 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
   private refreshQueued = false;
   private disposed = false;
   private generation = 0;
+  /**
+   * 「看改动」的结果，按 (实例, 会话号) 存。⛔ 只有 `dct.diff` 命令往里写：`Diff` 会在用户项目里
+   * 跑 `git add -N .`，所以展开、轮询、重画一律只读这份快照，绝不再调 `Diff`。
+   */
+  private readonly diffs = new Map<string, DiffSnapshot>();
 
   constructor(
     private conn: DaemonConnection,
@@ -95,6 +111,19 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     void this.poll();
   }
 
+  /** 看板现在用的连接：会话命令也走它，行上的实例和它比。 */
+  connection(): DaemonConnection {
+    return this.conn;
+  }
+
+  /** 记下一次 `Diff` 的结果，在该会话下面显示成文件子节点。空列表 = 去掉。 */
+  setDiff(instance: number, id: number, dir: string, files: FileStat[]): void {
+    const key = diffKey(instance, id);
+    if (files.length === 0) this.diffs.delete(key);
+    else this.diffs.set(key, { instance, id, dir, files: [...files] });
+    if (!this.disposed) this.changed.fire(undefined);
+  }
+
 
   dispose(): void {
     this.disposed = true;
@@ -121,6 +150,7 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
   private teardown(): void {
     this.sessions = [];
     this.instance = null;
+    this.diffs.clear();
     this.status = undefined;
     this.failures = 0;
     this.notifier = new AskingNotifier();
@@ -140,6 +170,7 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
         this.sessions = resp.Sessions.filter((s) => s.machine === undefined || s.machine === "");
         // 回答刚到、还在同一个微任务里：连接认定的实例就是答这条 List 的那个。
         this.instance = this.conn.currentInstance() ?? null;
+        this.pruneDiffs();
         showAsking(this.sessions, this.notifier.update(this.sessions), this.instance);
       } else {
         // 答的不是会话列表：当一次失败，和超时一样连续两次才显示「没运行」。
@@ -159,6 +190,13 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
       if (gen === this.generation) this.polling = false;
     }
     if (!this.disposed && gen === this.generation) this.changed.fire(undefined);
+  }
+
+  /** 会话没了、或快照来自别的实例：快照作废。 */
+  private pruneDiffs(): void {
+    for (const [key, d] of this.diffs) {
+      if (d.instance !== this.instance || !this.sessions.some((s) => s.id === d.id)) this.diffs.delete(key);
+    }
   }
 
   /** 超时 / 非会话回答：留着上次的列表，连续第二次才显示 down。其余失败立刻 down。 */
@@ -182,6 +220,12 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
       // ⛔ 不能读 this.instance：VS Code 可能在下一次 List（换了实例）之后才展开这个旧节点。
       return node.sessions.map((session) => ({ kind: "session", session, instance: node.instance }));
     }
+    if (node.kind === "session") {
+      // 只读快照；⛔ 这里绝不调 Diff。
+      const d = this.diffs.get(diffKey(node.instance, node.session.id));
+      if (d === undefined) return [];
+      return d.files.map((file) => ({ kind: "diffFile", dir: d.dir, file, instance: node.instance, sessionId: d.id }));
+    }
     return [];
   }
 
@@ -199,8 +243,24 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
       item.contextValue = "project";
       return item;
     }
+    if (node.kind === "diffFile") {
+      const item = new vscode.TreeItem(node.file.path, vscode.TreeItemCollapsibleState.None);
+      item.id = `diff:${String(node.instance)}:${node.sessionId}:${node.file.path}`;
+      item.description = `+${node.file.added} −${node.file.removed}`;
+      item.tooltip = node.file.path;
+      item.iconPath = new vscode.ThemeIcon("diff");
+      item.contextValue = "diffFile";
+      item.command = { command: "dct.openDiffFile", title: t("open"), arguments: [node] };
+      return item;
+    }
     const s = node.session;
-    const item = new vscode.TreeItem(sessionLabel(s), vscode.TreeItemCollapsibleState.None);
+    const hasDiff = this.diffs.has(diffKey(node.instance, s.id));
+    const item = new vscode.TreeItem(
+      sessionLabel(s),
+      hasDiff ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None,
+    );
+    // 带上实例：重启后同号的新会话是另一个元素，不继承旧行的展开状态。
+    item.id = `session:${String(node.instance)}:${s.id}`;
     item.description = s.activity;
     item.iconPath = new vscode.ThemeIcon(stateIcon(s.state));
     item.contextValue = s.is_agent ? "session.agent" : "session.shell";

@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import type { OpenTarget } from "./asking";
 import { BoardProvider, sessionLabel, type Node } from "./board";
+import { newSession, openDiffFile, runAction, type CommandEnv } from "./commands";
 import { DaemonConnection, defaultSocketPath } from "./daemon";
 import { t } from "./i18n";
 import { SessionPanel } from "./sessionPanel";
@@ -20,6 +21,14 @@ export function activate(context: vscode.ExtensionContext): void {
   // 看板那条连接先发现重启时，同样关掉所有会话页。
   const boardRestarts = SessionPanel.watchRestarts(conn);
 
+  // 会话命令走看板那条连接：行上的实例来自它的 List，比对和发送都在同一条连接上。
+  const env: CommandEnv = {
+    board,
+    openSession: (target) => {
+      if (SessionPanel.open(target) === undefined) board.refresh();
+    },
+  };
+
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider("dct.board", board),
     vscode.commands.registerCommand("dct.refresh", () => board.refresh()),
@@ -29,6 +38,12 @@ export function activate(context: vscode.ExtensionContext): void {
       if (target === undefined) return;
       if (SessionPanel.open(target) === undefined) board.refresh();
     }),
+    vscode.commands.registerCommand("dct.newSession", () => newSession(env)),
+    vscode.commands.registerCommand("dct.stop", (arg: unknown) => runAction(env, "Stop", arg)),
+    vscode.commands.registerCommand("dct.kill", (arg: unknown) => runAction(env, "Kill", arg)),
+    vscode.commands.registerCommand("dct.undo", (arg: unknown) => runAction(env, "Undo", arg)),
+    vscode.commands.registerCommand("dct.diff", (arg: unknown) => runAction(env, "Diff", arg)),
+    vscode.commands.registerCommand("dct.openDiffFile", (arg: unknown) => openDiffFile(arg)),
     {
       dispose: () => {
         boardRestarts.dispose();
