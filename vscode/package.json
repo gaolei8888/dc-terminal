@@ -175,7 +175,7 @@
     "build": "node esbuild.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "package": "npm run build && vsce package --no-dependencies"
+    "package": "node scripts/package.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.10.0",

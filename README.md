@@ -1221,6 +1221,15 @@ sessions running, same as closing a terminal.
 Setup, the environment variables, and what gets worse in a container are all in
 [`container/README.md`](container/README.md).
 
+## dct in VS Code
+
+For people who would rather not leave the editor, [`vscode/`](vscode/README.md) is a VS Code
+extension: the board in the side bar, and each session opens in an editor tab where you can type,
+copy, paste text and images, and click a path to open the file. It talks to the daemon on your own
+machine, so closing VS Code does not stop a session. Phase 1 covers this machine's sessions only
+(macOS; Linux best effort), with no Windows, several-computer view, settings or pairing. Install, key
+routing and the acceptance checklist are in [`vscode/README.md`](vscode/README.md).
+
 ---
 
 ## Colours

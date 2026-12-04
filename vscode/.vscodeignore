@@ -4,3 +4,4 @@
 !dist/webview.css
 !media/**
 !package.json
+!LICENSE
