@@ -25,6 +25,7 @@ const post = (m: ToHost): void => vscodeApi.postMessage(m);
 const body = document.body;
 const host = document.getElementById("term") as HTMLElement;
 const banner = document.getElementById("banner") as HTMLElement;
+const scrollbar = document.getElementById("scrollbar") as HTMLElement;
 
 const css = getComputedStyle(body);
 const cssVar = (name: string): string | undefined => css.getPropertyValue(name).trim() || undefined;
@@ -187,6 +188,23 @@ window.addEventListener("message", (event: MessageEvent<ToWebview>) => {
   } else if (m.type === "ended") {
     banner.textContent = m.text;
     banner.style.display = "block";
+  } else if (m.type === "scroll") {
+    // 提示条出现 / 收起会改变终端区高度：ResizeObserver 会重新算行列并告诉主进程。
+    scrollbar.textContent = m.text ?? "";
+    scrollbar.style.display = m.text === undefined ? "none" : "block";
+  }
+});
+
+// 点「已往上翻」那一条（或在它上面按回车 / 空格）→ 回到底部。
+const toBottom = (): void => {
+  post({ type: "scrollBottom" });
+  term.focus();
+};
+scrollbar.addEventListener("click", toBottom);
+scrollbar.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" || ev.key === " ") {
+    ev.preventDefault();
+    toBottom();
   }
 });
 

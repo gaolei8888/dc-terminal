@@ -17,7 +17,7 @@ import { DaemonError } from "./daemon";
 import { MAX_LINK_NUMBER, MAX_LINK_PATH_CHARS, isImagePath, resolveLinkPath } from "./openPath";
 import { t } from "./i18n";
 import { dropPaths, isSafeDropPath, pathAsInput, savePastedImage, toBytes } from "./paste";
-import type { MouseForward, Request, Response, ScreenResp, ScrollState } from "./protocol";
+import type { MouseForward, Request, Response, ScreenResp, ScrollBy, ScrollState } from "./protocol";
 import { screenToAnsi } from "./webview/ansi";
 import { MAX_DROP_CHARS, MAX_IMAGE_BYTES, MAX_PASTE_CHARS } from "./webview/clipboard";
 import type { ToHost, ToWebview } from "./webview/messages";
@@ -144,6 +144,18 @@ export function wheelRequest(id: number, scroll: ScrollState | undefined, w: Whe
   return { Scroll: { id, by: { Rows: w.up ? WHEEL_ROWS : -WHEEL_ROWS } } };
 }
 
+/**
+ * 看历史时页面顶上那一句（同终端版 `src/ui/attach.rs::scroll_hint` 的前两条）。没在看历史 → undefined。
+ * 页面里回底部是点这一条（End 键在页面里归 agent），所以措辞说「点这里」。
+ */
+export function scrollHint(scroll: ScrollState | undefined): string | undefined {
+  const offset = scroll?.offset ?? 0;
+  if (offset <= 0) return undefined;
+  const fresh = scroll?.new_lines ?? 0;
+  if (fresh > 0) return t("scrollNewBelow", String(fresh));
+  return t("scrolledUp", String(offset));
+}
+
 function nonce(): string {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
   let out = "";
@@ -261,6 +273,8 @@ export class SessionPanel {
   private ended = false;
   private size: { rows: number; cols: number } | undefined;
   private scroll: ScrollState | undefined;
+  /** 最近一次发给页面的滚动提示（undefined = 没显示）。 */
+  private lastHint: string | undefined;
   /** 最近一帧发给页面的 ANSI：一样就不再发；页面重新加载后清空、重发。 */
   private lastAnsi = "";
 
@@ -317,7 +331,7 @@ export class SessionPanel {
 
   private draw(s: ScreenResp): void {
     if (this.disposed) return;
-    this.scroll = s.scroll;
+    this.setScroll(s.scroll);
     // xterm 的高度就是守护进程的行数；刚改过大小、新尺寸的屏幕还没回来时，
     // 多出来的行会被 CUP 夹到最后一行上互相覆盖——先截掉。
     const rows = this.size?.rows;
@@ -327,6 +341,37 @@ export class SessionPanel {
     if (ansi === this.lastAnsi) return;
     this.lastAnsi = ansi;
     this.post({ type: "screen", ansi });
+  }
+
+  private setScroll(scroll: ScrollState | undefined): void {
+    this.scroll = scroll;
+    const hint = scrollHint(scroll);
+    if (hint === this.lastHint) return;
+    this.lastHint = hint;
+    this.post(hint === undefined ? { type: "scroll" } : { type: "scroll", text: hint });
+  }
+
+  /** `Scroll` 要看回答：`Scrolled` 是滚完之后的状态，提示马上跟着变，不等下一帧。 */
+  private sendScroll(by: ScrollBy): void {
+    if (this.disposed || this.ended) return;
+    if (this.conn.currentInstance() !== this.instance) return;
+    void this.conn.call({ Scroll: { id: this.id, by } }).then(
+      (resp) => {
+        if (this.disposed) return;
+        if (typeof resp === "object" && resp !== null && "Scrolled" in resp) this.setScroll(resp.Scrolled);
+      },
+      () => undefined,
+    );
+  }
+
+  /** 送进会话的字。在看历史时先回到底部（同终端版：打字就回到最新的画面），只回一次。 */
+  private sendInput(text: string): void {
+    if (this.disposed || this.ended) return;
+    if ((this.scroll?.offset ?? 0) > 0) {
+      this.setScroll({ ...this.scroll, offset: 0, new_lines: 0 });
+      this.sendScroll("Bottom");
+    }
+    this.send({ Input: { id: this.id, text } });
   }
 
   private markEnded(): void {
@@ -358,8 +403,9 @@ export class SessionPanel {
     switch (m.type) {
       case "ready":
         if (!isInt(m.rows) || !isInt(m.cols) || m.rows === 0 || m.cols === 0) return;
-        // 页面是新加载的（retainContextWhenHidden: false）：上一帧得重发。
+        // 页面是新加载的（retainContextWhenHidden: false）：上一帧和滚动提示得重发。
         this.lastAnsi = "";
+        this.lastHint = undefined;
         // 别的界面可能改过守护进程那边的大小，这里总是重发一次。
         this.resize(m.rows, m.cols, true);
         if (this.ended) {
@@ -380,7 +426,7 @@ export class SessionPanel {
         // 守护进程的「回车」是空的 `Input`（拍撤销快照、翻成干活中，再写 \r；终端版
         // `key_to_input` 把 Enter 翻成空串）。xterm 的 Enter 是单独一个 "\r"：只换这一种，
         // 别的字节原样送（这不是按键表，只是对齐守护进程的约定）。
-        this.send({ Input: { id: this.id, text: m.data === "\r" ? "" : m.data } });
+        this.sendInput(m.data === "\r" ? "" : m.data);
         return;
       case "wheel": {
         if (!isInt(m.col) || !isInt(m.row)) return;
@@ -392,9 +438,14 @@ export class SessionPanel {
           alt: m.alt === true,
           ctrl: m.ctrl === true,
         });
-        if (req !== undefined) this.send(req);
+        if (req === undefined) return;
+        if (typeof req === "object" && "Scroll" in req) this.sendScroll(req.Scroll.by);
+        else this.send(req);
         return;
       }
+      case "scrollBottom":
+        this.sendScroll("Bottom");
+        return;
       case "copy":
         // 会话结束后也能复制最后一屏。
         if (typeof m.text !== "string" || m.text === "") return;
@@ -405,7 +456,7 @@ export class SessionPanel {
         if (typeof m.text !== "string" || m.text === "") return;
         if (m.text.length > MAX_PASTE_CHARS) return warnTooBig();
         // 整段一次 `Input`：不拆、换行原样（同终端版 `Event::Paste`）。
-        this.send({ Input: { id: this.id, text: m.text } });
+        this.sendInput(m.text);
         return;
       case "pasteImage":
         void this.pasteImage(m.bytes);
@@ -435,7 +486,7 @@ export class SessionPanel {
           void Promise.resolve(vscode.window.showWarningMessage(t("dropPathUnsafe"))).catch(() => undefined);
         }
         const text = safe.map(pathAsInput).join("");
-        if (text !== "") this.send({ Input: { id: this.id, text } });
+        if (text !== "") this.sendInput(text);
         return;
       }
     }
@@ -478,7 +529,7 @@ export class SessionPanel {
       return;
     }
     // 存文件期间守护进程可能重启过：`send()` 会再查一次实例。
-    this.send({ Input: { id: this.id, text: pathAsInput(file) } });
+    this.sendInput(pathAsInput(file));
   }
 
   private html(dist: vscode.Uri): string {
@@ -507,11 +558,14 @@ export class SessionPanel {
   body { display: flex; flex-direction: column; background: var(--vscode-terminal-background, var(--vscode-editor-background)); }
   #banner { display: none; padding: 4px 8px; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size);
     background: var(--vscode-inputValidation-warningBackground, #5a4a00); color: var(--vscode-foreground); }
+  #scrollbar { display: none; padding: 2px 8px; cursor: pointer; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size);
+    background: var(--vscode-editorInfo-background, var(--vscode-badge-background)); color: var(--vscode-badge-foreground, var(--vscode-foreground)); }
   #term { flex: 1; min-height: 0; padding: 2px 0 0 4px; }
 </style>
 </head>
 <body data-font-family="${escapeAttr(font.family)}" data-font-size="${font.size}" data-platform="${process.platform === "darwin" ? "darwin" : "linux"}">
 <div id="banner"></div>
+<div id="scrollbar" role="button" tabindex="0"></div>
 <div id="term"></div>
 <script nonce="${n}" src="${escapeAttr(script)}"></script>
 </body>

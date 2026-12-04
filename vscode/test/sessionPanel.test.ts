@@ -219,9 +219,11 @@ class FakeConn implements PanelConnection {
     this.known = id;
   }
   screen: ScreenResp = screen();
+  scrolled: ScrollState | undefined;
   async call(req: Request): Promise<Response> {
     this.calls.push(req);
     if (typeof req === "object" && "Screen" in req) return { Screen: this.screen };
+    if (typeof req === "object" && "Scroll" in req && this.scrolled !== undefined) return { Scrolled: this.scrolled };
     return "Ok";
   }
 }
@@ -357,6 +359,51 @@ describe("SessionPanel", () => {
     stub.createdPanels[0]!.webview.send({ type: "wheel", up: true, col: 1, row: 2, shift: false, alt: false, ctrl: false });
     await flush();
     expect(conn.calls).toContainEqual({ Scroll: { id: 3, by: { Rows: 3 } } });
+  });
+
+  it("scrolled back: shows a banner with how far, and clears it at the bottom", async () => {
+    conn.screen = screen("Idle", { scroll: { agent_owns: false, max: 50, offset: 6 } });
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const posted = stub.createdPanels[0]!.webview.posted;
+    expect(posted).toContainEqual({ type: "scroll", text: expect.stringMatching(/6/) });
+    conn.screen = screen("Idle", { scroll: { agent_owns: false, max: 50, offset: 6, new_lines: 4 } });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(posted.at(-1)).toEqual({ type: "scroll", text: expect.stringMatching(/4/) });
+    conn.screen = screen("Idle", { scroll: { agent_owns: false, max: 50, offset: 0 } });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(posted.filter((m) => (m as { type: string }).type === "scroll").at(-1)).toEqual({ type: "scroll" });
+  });
+
+  it("clicking the banner sends Scroll Bottom and uses the Scrolled reply right away", async () => {
+    conn.screen = screen("Idle", { scroll: { agent_owns: false, max: 50, offset: 6 } });
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const web = stub.createdPanels[0]!.webview;
+    conn.scrolled = { agent_owns: false, max: 50, offset: 0 };
+    web.send({ type: "scrollBottom" });
+    await flush();
+    expect(conn.calls).toContainEqual({ Scroll: { id: 3, by: "Bottom" } });
+    expect(web.posted.at(-1)).toEqual({ type: "scroll" });
+  });
+
+  it("typing while scrolled back goes to the bottom first, once", async () => {
+    conn.screen = screen("Idle", { scroll: { agent_owns: false, max: 50, offset: 6 } });
+    SessionPanel.open({ id: 3, label: "claude", instance: 7 });
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const web = stub.createdPanels[0]!.webview;
+    web.send({ type: "input", data: "a" });
+    web.send({ type: "input", data: "b" });
+    await flush();
+    const sent = conn.calls.filter((c) => typeof c === "object" && ("Input" in c || "Scroll" in c));
+    expect(sent).toEqual([
+      { Scroll: { id: 3, by: "Bottom" } },
+      { Input: { id: 3, text: "a" } },
+      { Input: { id: 3, text: "b" } },
+    ]);
   });
 
   it("a stale ready while hidden does not start polling", async () => {

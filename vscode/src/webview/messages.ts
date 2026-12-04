@@ -21,6 +21,8 @@ export type ToHost =
   | { type: "pasteTooBig" }
   /** 拖进来的文件：拖放数据里的 `text/uri-list` 原文，主进程转成本机路径。 */
   | { type: "drop"; uriList: string }
+  /** 点了「已往上翻」那一条：回到底部。 */
+  | { type: "scrollBottom" }
   /** 点了屏幕上的一个路径：`path` 是屏幕上的原文（可相对、可带 `~`），主进程解析、核实存在后才打开。 */
   | { type: "openPath"; path: string; line?: number; col?: number };
 
@@ -29,4 +31,6 @@ export type ToWebview =
   /** 整屏重画用的 ANSI（`screenToAnsi` 的输出）。 */
   | { type: "screen"; ansi: string }
   /** 会话结束：页面顶上显示 `text`。 */
-  | { type: "ended"; text: string };
+  | { type: "ended"; text: string }
+  /** 在看历史：显示 `text`（点了回到底部）；没有 `text` = 已在底部，收起。 */
+  | { type: "scroll"; text?: string };
