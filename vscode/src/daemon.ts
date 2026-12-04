@@ -30,12 +30,26 @@ export class MismatchError extends Error {
   }
 }
 
-/** 够不着守护进程（没在跑、socket 在但没人听、中途断了、连接已关）。 */
+/**
+ * 够不着守护进程（没在跑、socket 在但没人听、中途断了、连接已关）。
+ * `code`：连 socket 时的系统错误码（`ENOENT` / `ECONNREFUSED` / ...）；不是连不上（中途断、关了）时没有。
+ */
 export class DaemonDownError extends Error {
-  constructor(message = "dct daemon is not running") {
+  constructor(
+    message = "dct daemon is not running",
+    readonly code?: string,
+  ) {
     super(message);
     this.name = "DaemonDownError";
   }
+}
+
+/**
+ * ⛔ 只有这两种才算「确实没有守护进程」（可以起一个）：socket 文件不在，或者在但被拒（进程已死）。
+ * 其余（超时、握手中途断、别的错误码）都可能是活着但卡住的守护进程——再起一个会抢走它的 socket。
+ */
+export function isDaemonAbsent(error: unknown): boolean {
+  return error instanceof DaemonDownError && (error.code === "ENOENT" || error.code === "ECONNREFUSED");
 }
 
 /** 回答不是合法 JSON。连接已经丢掉。 */
@@ -147,6 +161,8 @@ export class DaemonConnection {
   private instance: number | null | undefined;
   private failures = 0;
   private retryAt = 0;
+  /** 最近一次连 socket 失败的错误码（退避期间照样带上）。 */
+  private lastConnectCode: string | undefined;
 
   constructor(
     private readonly socketPath: string,
@@ -234,21 +250,24 @@ export class DaemonConnection {
     if (this.live !== undefined && !this.live.closed) return this.live;
     if (this.now() < this.retryAt) {
       this.current = { kind: "down" };
-      throw new DaemonDownError();
+      throw new DaemonDownError(undefined, this.lastConnectCode);
     }
 
     let live: Live;
     try {
       live = await this.dial();
-    } catch {
+    } catch (error) {
       this.failures += 1;
       const wait = Math.min(this.backoffMinMs * 2 ** (this.failures - 1), this.backoffMaxMs);
       this.retryAt = this.now() + wait;
       this.current = { kind: "down" };
-      throw new DaemonDownError();
+      const code = (error as { code?: unknown } | null)?.code;
+      this.lastConnectCode = typeof code === "string" ? code : undefined;
+      throw new DaemonDownError(undefined, this.lastConnectCode);
     }
     this.failures = 0;
     this.retryAt = 0;
+    this.lastConnectCode = undefined;
     if (this.closed) {
       // 连的时候 close() 了：这条新 socket 没人会再管，当场关掉。
       this.drop(live);

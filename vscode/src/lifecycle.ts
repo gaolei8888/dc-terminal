@@ -6,7 +6,7 @@
 import { spawn, type SpawnOptions } from "node:child_process";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import type { DaemonConnection } from "./daemon";
+import { MismatchError, isDaemonAbsent, type DaemonConnection } from "./daemon";
 import { t } from "./i18n";
 
 /** 设置优先；空则依次 `~/.local/bin/dct`、`~/.cargo/bin/dct`、`PATH` 里的 `dct`。都没有 → undefined。 */
@@ -144,6 +144,17 @@ export function pollRecovery(
   return stop;
 }
 
+/**
+ * 新连接探一次的结果。⛔ 只有 `absent` 才可以起守护进程：
+ * - `alive`：Hello 对上了；
+ * - `absent`：socket 不在（ENOENT）或被拒（ECONNREFUSED）——确实没人；
+ * - `mismatch`：有人在听，协议号不对——绝不再起一个（会抢走它的 socket）；
+ * - `unresponsive`：有 socket 但不答（超时、握手中途断、别的错误）——同样绝不再起。
+ */
+export type ProbeResult = "alive" | "absent" | "mismatch" | "unresponsive";
+
+const probeAlive = (probe: () => Promise<ProbeResult>) => async (): Promise<boolean> => (await probe()) === "alive";
+
 /** 命令的依赖。 */
 export interface LifecycleEnv {
   dctPath(): string | undefined;
@@ -155,8 +166,8 @@ export interface LifecycleEnv {
   openSettings(): void;
   showError(message: string): void;
   start?: (dct: string, socket: string, onError: (e: Error) => void) => void;
-  /** 探一次：新连接 Hello 成功 = true（= 有守护进程在听）。 */
-  probe(): Promise<boolean>;
+  /** 用全新连接探一次（只发 Hello）。 */
+  probe(): Promise<ProbeResult>;
 }
 
 export class Lifecycle {
@@ -168,8 +179,9 @@ export class Lifecycle {
   constructor(private readonly env: LifecycleEnv) {}
 
   /**
-   * 看板「没运行」那一行。⛔ 守护进程没有单实例保护（再起一个会抢走 socket，旧的会话全失联）：
-   * 先探一下，有人在听就不起，只换新连接。`starting` 防连点：探到 ok 或 10s 内重复点击无效。
+   * 看板「没运行」那一行，也是命令面板的 Start。⛔ 守护进程没有单实例保护（再起一个会抢走 socket，
+   * 旧的会话全失联）：先探一下，只有确实没人（`absent`）才起。在听 / 版本不对 → 只换新连接（看板会显示
+   * 对应的行）；不答 → 告诉用户，什么都不起。`starting` 防连点：探到 ok 或 10s 内重复点击无效。
    */
   async start(): Promise<void> {
     if (this.starting) return;
@@ -179,24 +191,38 @@ export class Lifecycle {
       return;
     }
     this.starting = true;
-    let alive = false;
+    let launched = false;
     try {
-      alive = await this.env.probe();
-    } catch {
-      alive = false;
-    }
-    if (alive) {
-      this.starting = false;
+      let found: ProbeResult;
+      try {
+        found = await this.env.probe();
+      } catch {
+        found = "unresponsive";
+      }
+      if (found === "alive" || found === "mismatch") {
+        this.env.rebuild();
+        return;
+      }
+      if (found === "unresponsive") {
+        this.env.showError(t("daemonUnresponsive"));
+        return;
+      }
+      try {
+        (this.env.start ?? startDaemon)(dct, this.env.socket, (e) => this.env.showError(t("startFailed", e.message)));
+      } catch (e) {
+        this.env.showError(t("startFailed", e instanceof Error ? e.message : String(e)));
+        return;
+      }
+      launched = true;
       this.env.rebuild();
-      return;
+      const done = (): void => {
+        this.starting = false;
+        this.cancelStart = undefined;
+      };
+      this.cancelStart = pollRecovery(probeAlive(this.env.probe), done, done, 500, 10_000);
+    } finally {
+      if (!launched) this.starting = false;
     }
-    (this.env.start ?? startDaemon)(dct, this.env.socket, (e) => this.env.showError(t("startFailed", e.message)));
-    this.env.rebuild();
-    const done = (): void => {
-      this.starting = false;
-      this.cancelStart = undefined;
-    };
-    this.cancelStart = pollRecovery(this.env.probe, done, done, 500, 10_000);
   }
 
   /** 看板「版本对不上」那一行。已经发起过重启 = 再点一次就是「重试」：直接换新连接。 */
@@ -223,7 +249,7 @@ export class Lifecycle {
       this.cancelPoll = undefined;
     };
     this.cancelPoll = pollRecovery(
-      this.env.probe,
+      probeAlive(this.env.probe),
       () => {
         done();
         this.env.rebuild();
@@ -257,13 +283,15 @@ export async function modalConfirm(message: string, ok: string): Promise<boolean
   return (await vscode.window.showWarningMessage(message, { modal: true }, ok)) === ok;
 }
 
-export async function probeFresh(create: () => DaemonConnection): Promise<boolean> {
+export async function probeFresh(create: () => DaemonConnection): Promise<ProbeResult> {
   const c = create();
   try {
     await c.call("Hello");
-    return c.state().kind === "ok";
-  } catch {
-    return false;
+    return c.state().kind === "ok" ? "alive" : "unresponsive";
+  } catch (error) {
+    if (error instanceof MismatchError) return "mismatch";
+    if (isDaemonAbsent(error)) return "absent";
+    return "unresponsive";
   } finally {
     c.close();
   }

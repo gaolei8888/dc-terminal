@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { ConnectionManager, Lifecycle, pollRecovery, readDctSetting, resolveDctPath, startDaemon, type LifecycleEnv } from "../src/lifecycle";
+import { spawn } from "node:child_process";
+import net from "node:net";
+import { ConnectionManager, Lifecycle, pollRecovery, probeFresh, readDctSetting, resolveDctPath, startDaemon, type LifecycleEnv } from "../src/lifecycle";
+import { DaemonConnection } from "../src/daemon";
+import { startFakeDaemon, tempSocketPath } from "./fakeDaemon";
 
 describe("resolveDctPath", () => {
   const home = "/h";
@@ -91,7 +95,7 @@ function makeEnv(over: Partial<LifecycleEnv> = {}): LifecycleEnv & { calls: stri
     openSettings: () => void calls.push("settings"),
     showError: (m) => void calls.push(`error ${m}`),
     start: (d, s) => void calls.push(`start ${d} ${s}`),
-    probe: async () => false,
+    probe: async () => "absent",
     ...over,
   };
 }
@@ -112,14 +116,49 @@ describe("Lifecycle", () => {
   });
 
   it("start: a live listener -> no spawn, just rebuild", async () => {
-    const env = makeEnv({ probe: async () => true });
+    const env = makeEnv({ probe: async () => "alive" });
     await new Lifecycle(env).start();
     expect(env.calls).toEqual(["rebuild"]);
   });
 
+  it("start: a daemon that is there but not answering -> no spawn, the user is told", async () => {
+    const env = makeEnv({ probe: async () => "unresponsive" });
+    await new Lifecycle(env).start();
+    expect(env.calls.some((c) => c.startsWith("start"))).toBe(false);
+    expect(env.calls).toEqual([expect.stringMatching(/^error .*(没有回应|not responding)/)]);
+  });
+
+  it("start: a mismatched daemon -> no spawn, only rebuild (the board shows the mismatch row)", async () => {
+    const env = makeEnv({ probe: async () => "mismatch" });
+    await new Lifecycle(env).start();
+    expect(env.calls).toEqual(["rebuild"]);
+  });
+
+  it("start: spawn throwing synchronously is reported and does not leave start stuck", async () => {
+    let n = 0;
+    const env = makeEnv({
+      start: () => {
+        n++;
+        throw new Error("EACCES");
+      },
+    });
+    const lc = new Lifecycle(env);
+    await expect(lc.start()).resolves.toBeUndefined();
+    expect(env.calls).toEqual([expect.stringMatching(/^error .*EACCES/)]);
+    await lc.start();
+    expect(n).toBe(2);
+    lc.dispose();
+  });
+
+  it("start: a probe that throws is not taken as 'nobody there'", async () => {
+    const env = makeEnv({ probe: async () => { throw new Error("boom"); } });
+    await new Lifecycle(env).start();
+    expect(env.calls.some((c) => c.startsWith("start"))).toBe(false);
+  });
+
   it("start: double click spawns once; allowed again once the probe reports ok", async () => {
     let up = false;
-    const env = makeEnv({ probe: async () => up });
+    const env = makeEnv({ probe: async () => (up ? "alive" : "absent") });
     const lc = new Lifecycle(env);
     await Promise.all([lc.start(), lc.start()]);
     await lc.start();
@@ -143,7 +182,7 @@ describe("Lifecycle", () => {
 
   it("restart retry click cancels the pending poll so a later probe cannot rebuild again", async () => {
     let ok = false;
-    const env = makeEnv({ probe: async () => ok });
+    const env = makeEnv({ probe: async () => (ok ? "alive" : "mismatch") });
     const lc = new Lifecycle(env);
     await lc.restart();
     await lc.restart(); // retry -> rebuild
@@ -162,7 +201,7 @@ describe("Lifecycle", () => {
   it("restart: confirm warns about interruption, opens the terminal, rebuilds when a probe reports ok", async () => {
     let ok = false;
     const confirm = vi.fn(async (_m: string, _o: string) => true);
-    const env = makeEnv({ confirm, probe: async () => ok });
+    const env = makeEnv({ confirm, probe: async () => (ok ? "alive" : "absent") });
     const lc = new Lifecycle(env);
     await lc.restart();
     expect(confirm.mock.calls[0]![0]).toMatch(/打断|interrupt/);
@@ -189,7 +228,7 @@ describe("Lifecycle", () => {
   });
 
   it("restart: gives up polling after 60s and allows a fresh restart", async () => {
-    const probe = vi.fn(async () => false);
+    const probe = vi.fn(async () => "mismatch" as const);
     const confirm = vi.fn(async (_m: string, _o: string) => true);
     const env = makeEnv({ probe, confirm });
     const lc = new Lifecycle(env);
@@ -238,5 +277,61 @@ describe("dct.path safety", () => {
     });
     expect(readDctSetting(cfg("/me/dct", "/evil"))).toBe("/me/dct");
     expect(readDctSetting(cfg(undefined, "/evil"))).toBe("");
+  });
+});
+
+describe("probeFresh (three-way: only a missing or refused socket means 'nobody there')", () => {
+  const cleanups: (() => unknown)[] = [];
+  afterEach(async () => {
+    for (const fn of cleanups.splice(0).reverse()) await fn();
+  });
+  const conn = (p: string, timeoutMs = 300) => () => new DaemonConnection(p, { timeoutMs });
+
+  it("no socket file -> absent", async () => {
+    const t = await tempSocketPath();
+    cleanups.push(t.cleanup);
+    expect(await probeFresh(conn(t.socketPath))).toBe("absent");
+  });
+
+  it("a stale socket left by a killed daemon (ECONNREFUSED) -> absent", async () => {
+    const t = await tempSocketPath();
+    cleanups.push(t.cleanup);
+    // 子进程 listen 后被 SIGKILL：socket 文件留着，没人在听。
+    const child = spawn(process.execPath, [
+      "-e",
+      "require('net').createServer().listen(process.argv[1], () => process.stdout.write('ok'))",
+      t.socketPath,
+    ]);
+    await new Promise<void>((r) => child.stdout.once("data", () => r()));
+    child.kill("SIGKILL");
+    await new Promise<void>((r) => child.once("exit", () => r()));
+    expect(await probeFresh(conn(t.socketPath))).toBe("absent");
+  });
+
+  it("a daemon that accepts but never answers -> unresponsive", async () => {
+    const d = await startFakeDaemon({ delayMs: () => 60_000 });
+    cleanups.push(() => d.dispose());
+    expect(await probeFresh(conn(d.socketPath))).toBe("unresponsive");
+  });
+
+  it("a daemon that hangs up during Hello -> unresponsive", async () => {
+    const t = await tempSocketPath();
+    cleanups.push(t.cleanup);
+    const server = net.createServer((sock) => sock.on("data", () => sock.destroy()));
+    await new Promise<void>((r) => server.listen(t.socketPath, () => r()));
+    cleanups.push(() => new Promise<void>((r) => server.close(() => r())));
+    expect(await probeFresh(conn(t.socketPath, 2000))).toBe("unresponsive");
+  });
+
+  it("a daemon on another protocol -> mismatch", async () => {
+    const d = await startFakeDaemon({ protocol: 27 });
+    cleanups.push(() => d.dispose());
+    expect(await probeFresh(conn(d.socketPath))).toBe("mismatch");
+  });
+
+  it("a matching daemon -> alive", async () => {
+    const d = await startFakeDaemon();
+    cleanups.push(() => d.dispose());
+    expect(await probeFresh(conn(d.socketPath))).toBe("alive");
   });
 });

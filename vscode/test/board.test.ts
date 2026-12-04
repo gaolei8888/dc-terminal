@@ -49,7 +49,7 @@ class FakeConn {
     this.calls.push(req);
     if (this.hang) return new Promise<Response>(() => undefined);
     if (this.failWith) throw this.failWith;
-    if (this.fail) throw new DaemonDownError();
+    if (this.fail) throw new DaemonDownError(undefined, "ECONNREFUSED");
     if (this.reply) return this.reply;
     return { Sessions: this.list };
   }
@@ -207,6 +207,39 @@ describe("BoardProvider", () => {
     b.dispose();
   });
 
+  it("a daemon that keeps timing out shows 'not responding' with no start action", async () => {
+    const c = new FakeConn();
+    c.failWith = new TimeoutError(5000);
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    const rows = b.getChildren();
+    expect(rows).toHaveLength(1);
+    const item = b.getTreeItem(rows[0]!);
+    expect(String(item.label)).toMatch(/没有回应|not responding/);
+    expect(item.command).toBeUndefined();
+    b.dispose();
+  });
+
+  it("a lost connection without a connect error is soft; twice -> not responding, never 'click to start'", async () => {
+    const c = new FakeConn();
+    c.list = [s(1, "/a", 1)];
+    const b = new BoardProvider(asConn(c));
+    b.start();
+    await flush();
+    c.failWith = new DaemonDownError("dct connection lost");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getChildren()[0]!.kind).toBe("project");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getTreeItem(b.getChildren()[0]!).command).toBeUndefined();
+    // 下一次连不上（socket 被拒）：这才是「没在跑」。
+    c.failWith = new DaemonDownError(undefined, "ECONNREFUSED");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(b.getTreeItem(b.getChildren()[0]!).command?.command).toBe("dct.startDaemon");
+    b.dispose();
+  });
+
   it("a DaemonError reply to List is a soft failure (daemon is answering): down only on the second", async () => {
     const c = new FakeConn();
     c.list = [s(1, "/a", 1)];
@@ -227,7 +260,7 @@ describe("BoardProvider", () => {
     const b = new BoardProvider(asConn(c));
     b.start();
     await flush();
-    c.failWith = new DaemonDownError();
+    c.failWith = new DaemonDownError(undefined, "ENOENT");
     await vi.advanceTimersByTimeAsync(1000);
     expect(b.getChildren()[0]!.kind).toBe("info");
     c.failWith = new MismatchError(1);

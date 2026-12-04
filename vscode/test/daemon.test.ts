@@ -311,3 +311,14 @@ describe("DaemonConnection instance baseline", () => {
     expect(daemon.received.slice(-2)).toEqual(["Hello", "Instance"]);
   });
 });
+
+describe("DaemonDownError keeps the connect error code", () => {
+  test("missing socket -> ENOENT, also while backing off", async () => {
+    const conn = connect(path.join(os.tmpdir(), `dctv-none-${process.pid}.sock`));
+    const e1 = await conn.call("List").catch((e: unknown) => e);
+    expect(e1).toBeInstanceOf(DaemonDownError);
+    expect((e1 as DaemonDownError).code).toBe("ENOENT");
+    const e2 = await conn.call("List").catch((e: unknown) => e);
+    expect((e2 as DaemonDownError).code).toBe("ENOENT");
+  });
+});

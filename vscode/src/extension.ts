@@ -87,7 +87,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (target === undefined) return;
       if (SessionPanel.open(target) === undefined) board.refresh();
     }),
-    vscode.commands.registerCommand("dct.startDaemon", () => void lifecycle.start()),
+    vscode.commands.registerCommand("dct.startDaemon", () =>
+      lifecycle.start().catch((e: unknown) => void vscode.window.showErrorMessage(t("startFailed", String(e)))),
+    ),
     vscode.commands.registerCommand("dct.restartDaemon", () => lifecycle.restart()),
     vscode.commands.registerCommand("dct.openSettings", () =>
       vscode.commands.executeCommand("workbench.action.openSettings", "dct.path"),

@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { AskingNotifier, sessionLabel, showAsking, type OpenTarget } from "./asking";
-import { DaemonError, InstanceChangedError, MismatchError, TimeoutError, type DaemonConnection } from "./daemon";
+import { InstanceChangedError, MismatchError, isDaemonAbsent, type DaemonConnection } from "./daemon";
 import { t } from "./i18n";
 import type { FileStat, SessionInfo, SessionState } from "./protocol";
 
@@ -55,7 +55,8 @@ interface DiffSnapshot {
 
 const diffKey = (instance: number | null, id: number): string => `${String(instance)}:${id}`;
 
-type Status = "ok" | "down" | "mismatch";
+/** `down` = 确实没在跑（可以起）；`unresponsive` = 有人但不答（⛔ 不给「启动」）。 */
+type Status = "ok" | "down" | "unresponsive" | "mismatch";
 
 export interface BoardOptions {
   intervalMs?: number;
@@ -175,8 +176,8 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
         this.pruneDiffs();
         showAsking(this.sessions, this.notifier.update(this.sessions), this.instance);
       } else {
-        // 答的不是会话列表：当一次失败，和超时一样连续两次才显示「没运行」。
-        this.fail(true);
+        // 答的不是会话列表：当一次失败，和超时一样连续两次才显示「没有回应」。
+        this.fail(false);
       }
     } catch (error) {
       if (this.disposed || gen !== this.generation) return;
@@ -186,8 +187,9 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
         this.status = "mismatch";
         this.sessions = [];
       } else {
-        // DaemonError = 守护进程在答话，只是答了个错：和超时一样算软失败。
-        this.fail(error instanceof TimeoutError || error instanceof DaemonError);
+        // 连不上（socket 不在 / 被拒）= 没在跑，立刻显示。其余（超时、答了个错、中途断）= 可能活着
+        // 但卡住：连续两次才显示「没有回应」，⛔ 那一行不给「启动」（再起一个会抢走 socket）。
+        this.fail(isDaemonAbsent(error));
       }
     } finally {
       if (gen === this.generation) this.polling = false;
@@ -202,11 +204,11 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     }
   }
 
-  /** 超时 / 非会话回答：留着上次的列表，连续第二次才显示 down。其余失败立刻 down。 */
-  private fail(soft: boolean): void {
+  /** `absent`：立刻 down。否则留着上次的列表，连续第二次才显示 unresponsive。 */
+  private fail(absent: boolean): void {
     this.failures += 1;
-    if (soft && this.failures < 2) return;
-    this.status = "down";
+    if (!absent && this.failures < 2) return;
+    this.status = absent ? "down" : "unresponsive";
     this.sessions = [];
   }
 
@@ -216,6 +218,7 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
         if (this.options.hasDct?.() === false) return [{ kind: "info", text: t("dctNotFound"), command: "dct.openSettings" }];
         return [{ kind: "info", text: t("daemonDown"), command: "dct.startDaemon" }];
       }
+      if (this.status === "unresponsive") return [{ kind: "info", text: t("daemonUnresponsive") }];
       if (this.status === "mismatch") return [{ kind: "info", text: t("versionMismatch"), command: "dct.restartDaemon" }];
       if (this.status === undefined && this.sessions.length === 0) return [{ kind: "info", text: t("connecting") }];
       if (this.status === "ok" && this.sessions.length === 0) return [{ kind: "info", text: t("noSessions") }];
