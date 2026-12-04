@@ -1,0 +1,95 @@
+//! 同一个 socket 上只能有一个守护进程。
+//!
+//! 以前第二个 `dct daemon` 起来时会先把 socket 文件删掉再 bind：老的那个
+//! 照样活着、会话照样跑，可界面、命令行、VS Code 谁也连不上它了。
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use dct::client::Client;
+use dct::proto::{Request, Response};
+
+/// 复制成独一无二的名字，收尾时不会误伤开发机上真正在跑的 dct。
+fn unique_binary(dir: &Path) -> PathBuf {
+    let src = PathBuf::from(env!("CARGO_BIN_EXE_dct"));
+    let dst = dir.join(format!("dct-single-probe-{}", std::process::id()));
+    std::fs::copy(&src, &dst).unwrap();
+    dst
+}
+
+fn wait_for(mut cond: impl FnMut() -> bool, secs: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn a_second_daemon_refuses_and_leaves_the_first_reachable() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = unique_binary(home.path());
+    let sock = home.path().join(".dct").join("daemon.sock");
+
+    let mut first = Command::new(&bin)
+        .arg("daemon")
+        .arg(&sock)
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(
+        wait_for(|| Client::connect(&sock).is_ok(), 10),
+        "第一个守护进程没起来"
+    );
+    let first_pid = first.id();
+
+    // 第二个：必须自己退出、非零、说清楚原因。给它 10 秒，挂着不走也算错。
+    let mut second = Command::new(&bin)
+        .arg("daemon")
+        .arg(&sock)
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut status = None;
+    wait_for(
+        || {
+            status = second.try_wait().unwrap();
+            status.is_some()
+        },
+        10,
+    );
+    let Some(status) = status else {
+        let _ = second.kill();
+        let _ = second.wait();
+        let _ = first.kill();
+        let _ = first.wait();
+        panic!("第二个守护进程没有退出——它把 socket 抢走了");
+    };
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut second.stderr.take().unwrap(), &mut err).unwrap();
+    assert!(!status.success(), "第二个守护进程必须以非零退出");
+    assert!(err.contains("已经在运行"), "错误要说清楚：{err}");
+
+    // 第一个还连得上、还能服务，而且确实是它。
+    let mut c = Client::connect(&sock).expect("第一个守护进程连不上了");
+    assert!(matches!(
+        c.call(Request::List).unwrap(),
+        Response::Sessions(_)
+    ));
+    let c = Client::connect(&sock).unwrap();
+    assert_eq!(c.peer_pid(), Some(first_pid));
+
+    let _ = first.kill();
+    let _ = first.wait();
+}

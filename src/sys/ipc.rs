@@ -18,26 +18,142 @@ pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 #[cfg(windows)]
 pub use uds_windows::{UnixListener as Listener, UnixStream as Stream};
 
+/// `bind_private` 交回来的东西：listener 本身，加上（Unix 上）那把
+/// 「这个 socket 归我」的锁。锁跟着它活、跟着它放——守护进程退出、
+/// 或者测试把它 drop 掉，下一个才能接手。用起来就是一个 `Listener`。
+pub struct PrivateListener {
+    listener: Listener,
+    _lock: Option<std::fs::File>,
+}
+
+impl std::fmt::Debug for PrivateListener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PrivateListener")
+    }
+}
+
+impl std::ops::Deref for PrivateListener {
+    type Target = Listener;
+    fn deref(&self) -> &Listener {
+        &self.listener
+    }
+}
+
 /// 建一个只有属主能连的 socket。
 ///
 /// 权限必须收紧。这个 socket 能开会话、能往会话里发任意输入——**谁连得上，
 /// 谁就能在这台机器上以你的身份执行任意命令**。
-pub fn bind_private(socket: &Path) -> io::Result<Listener> {
+///
+/// **同一个 socket 只能有一个守护进程。** 以前这里先无条件删掉旧文件再
+/// bind：第二个 `dct daemon` 一起来就把 socket 抢走，老的那个照样活着、
+/// 会话照样跑，可界面、命令行、VS Code 谁也连不上它了。现在（Unix 上）
+/// 先拿 `<socket>.lock` 上的 flock——拿着它直到 listener 被 drop，也就是
+/// 守护进程的一辈子；拿不到就是有人在跑，拒绝。拿到了还要再看一眼那个
+/// socket：还连得上，说明对面是个不认这把锁的老版本守护进程，同样拒绝；
+/// 连不上（`ECONNREFUSED`）才是上一个死掉留下的陈旧文件，删掉重建。
+/// 别的情况（不是 socket、没权限）一律不删、拒绝——宁可让用户看一眼。
+///
+/// `dct restart` 不受影响：两条重启路（`client::restart_daemon` 和平稳
+/// 重启的 `__swap`）都是**先等老的退出（超时就硬杀）再起新的**。进程一退，
+/// 锁和 listener 都跟着关掉，新的看到的就是一个陈旧文件。
+pub fn bind_private(socket: &Path) -> io::Result<PrivateListener> {
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
         // 目录先收紧再 bind：socket 文件是在这个目录里出生的。
         crate::sys::fs::restrict_dir_to_owner(parent)?;
     }
-    // 上一个守护进程死掉时留下的那个文件还摆在那，不删就 bind 不上。
-    let _ = std::fs::remove_file(socket);
+    let lock = imp::claim(socket)?;
     let listener = Listener::bind(socket)?;
     imp::after_bind(socket)?;
-    Ok(listener)
+    Ok(PrivateListener {
+        listener,
+        _lock: lock,
+    })
+}
+
+/// 第二个守护进程拒绝起来时给用户看的那句话。
+#[cfg(unix)]
+fn already_running(socket: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AddrInUse,
+        format!(
+            "dct 守护进程已经在运行（{}），不再起第二个。要换成新版本请用 `dct restart`。",
+            socket.display()
+        ),
+    )
 }
 
 #[cfg(unix)]
 mod imp {
     use super::*;
+
+    fn lock_path(socket: &Path) -> std::path::PathBuf {
+        let mut s = socket.as_os_str().to_os_string();
+        s.push(".lock");
+        std::path::PathBuf::from(s)
+    }
+
+    /// 拿下这个 socket：先锁、再确认没有活人、最后清掉陈旧文件。
+    /// 返回的锁由调用方一直拿着。
+    pub fn claim(socket: &Path) -> io::Result<Option<std::fs::File>> {
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+        use std::os::unix::io::AsRawFd;
+
+        // 不截断、不删：这个文件只是个挂锁的地方，内容无所谓。O_CLOEXEC 是
+        // 标准库默认带的——会话里的子进程拿不到它，守护进程一退锁就放。
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(lock_path(socket))?;
+        let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let e = io::Error::last_os_error();
+            return Err(if e.kind() == io::ErrorKind::WouldBlock {
+                already_running(socket)
+            } else {
+                e
+            });
+        }
+
+        match std::fs::symlink_metadata(socket) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Some(lock)),
+            Err(e) => return Err(e),
+            Ok(m) if !m.file_type().is_socket() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} 已经存在，但不是 dct 的 socket。dct 不会删它，请确认后自己移走。",
+                        socket.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+        }
+
+        // 锁拿到了，socket 却还有人在听：对面是个不认这把锁的老版本。
+        match Stream::connect(socket) {
+            Ok(_) => Err(already_running(socket)),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                // 上一个守护进程死掉时留下的那个文件，不删就 bind 不上。
+                match std::fs::remove_file(socket) {
+                    Ok(()) => Ok(Some(lock)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Some(lock)),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Some(lock)),
+            Err(e) => Err(io::Error::new(
+                e.kind(),
+                format!(
+                    "看不出 {} 那头还有没有守护进程（{e}），dct 不会删它。",
+                    socket.display()
+                ),
+            )),
+        }
+    }
 
     pub fn after_bind(socket: &Path) -> io::Result<()> {
         // 默认的 0755 意味着同机器的其它账号都能连。
@@ -93,6 +209,14 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
+
+    /// Windows 上照旧：上一个守护进程留下的文件直接删掉。这边的 AF_UNIX
+    /// 「连不上」分不清陈旧和别的原因，flock 也没有对应物，没验证过的
+    /// 判断宁可不加。
+    pub fn claim(socket: &Path) -> io::Result<Option<std::fs::File>> {
+        let _ = std::fs::remove_file(socket);
+        Ok(None)
+    }
 
     /// 守护进程把自己的 pid 摆在 socket 旁边。
     fn pid_path(socket: &Path) -> std::path::PathBuf {
