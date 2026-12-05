@@ -137,3 +137,90 @@ fn a_refused_daemon_leaves_the_reason_in_daemon_log() {
         "要带时间戳，跟平稳重启失败那行一个样：{line}"
     );
 }
+
+/// 杀不死的进程在这条测试结束时一定要收掉，哪怕断言半路失败。
+struct KillOnDrop(Vec<u32>);
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for &pid in &self.0 {
+            dct::sys::proc::hard_kill(pid);
+        }
+    }
+}
+
+/// 重启时会话里有个不理 SIGHUP 的子进程：老守护进程退了它还活着。它不能
+/// 把老守护进程的 socket 或那把锁带着一起活下去——否则新的守护进程会以为
+/// 「已经在运行」而拒绝，重启就卡死了。
+#[test]
+fn restart_succeeds_while_a_session_child_ignores_sighup() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let bin = unique_binary(home.path());
+    let sock = home.path().join(".dct").join("daemon.sock");
+
+    let mut old = Command::new(&bin)
+        .arg("daemon")
+        .arg(&sock)
+        .env("HOME", home.path())
+        .env_remove("DCT_SESSION_ID")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut guard = KillOnDrop(vec![old.id()]);
+    assert!(wait_for(|| Client::connect(&sock).is_ok(), 10));
+
+    let mut c = Client::connect(&sock).unwrap();
+    let id = match c
+        .call(Request::Create {
+            dir: work.path().display().to_string(),
+            profile: "shell".into(),
+            remember: false,
+        })
+        .unwrap()
+    {
+        Response::Created { id } => id,
+        other => panic!("预期 Created，实际 {other:?}"),
+    };
+    let pidfile = work.path().join("stray.pid");
+    c.call(Request::Input {
+        id,
+        text: format!(
+            "sh -c 'echo $$ > {}; trap \"\" HUP; exec sleep 60'\n",
+            pidfile.display()
+        ),
+    })
+    .unwrap();
+    assert!(
+        wait_for(
+            || std::fs::read_to_string(&pidfile).is_ok_and(|s| s.trim().parse::<u32>().is_ok()),
+            10
+        ),
+        "会话里的子进程没起来"
+    );
+    let stray: u32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    guard.0.push(stray);
+
+    let old_pid = Client::connect(&sock).unwrap().peer_pid().unwrap();
+    assert_eq!(old_pid, old.id());
+    drop(c);
+
+    dct::client::restart_daemon(&sock, &bin).expect("有不理 SIGHUP 的子进程时重启失败");
+    let _ = old.wait();
+    // 前提：它真的熬过了老守护进程——不然这条测试什么也没验。
+    assert!(dct::sys::proc::alive(stray), "不理 SIGHUP 的子进程该还活着");
+
+    let mut c = Client::connect(&sock).expect("重启之后连不上");
+    assert!(matches!(
+        c.call(Request::List).unwrap(),
+        Response::Sessions(_)
+    ));
+    let new_pid = c.peer_pid().expect("拿不到新守护进程的 pid");
+    guard.0.push(new_pid);
+    assert_ne!(new_pid, old_pid, "根本没换人");
+}
