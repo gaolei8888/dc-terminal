@@ -112,3 +112,41 @@ fn simultaneous_binds_leave_exactly_one_reachable_listener() {
         );
     }
 }
+
+/// 锁文件开不了（比如被 root 建成了 root 的）：报错里要有那个路径和
+/// 该怎么办，不能只是一句光秃秃的「Permission denied」。
+#[test]
+fn an_unopenable_lock_file_is_named_in_the_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("daemon.sock");
+    let lock = dir.path().join("daemon.sock.lock");
+    std::fs::write(&lock, b"").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let err = bind_private(&sock).expect_err("锁文件开不了就不能起");
+    let msg = err.to_string();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert!(
+        msg.contains(&lock.display().to_string()),
+        "要点名锁文件：{msg}"
+    );
+    assert!(msg.contains("删掉"), "要告诉用户怎么办：{msg}");
+    assert!(!sock.exists());
+}
+
+/// 锁文件是个符号链接：不跟过去（不在别处建文件、不锁别人的文件），拒绝。
+#[test]
+fn a_symlinked_lock_file_is_not_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("daemon.sock");
+    let target = dir.path().join("elsewhere");
+    std::os::unix::fs::symlink(&target, dir.path().join("daemon.sock.lock")).unwrap();
+
+    let err = bind_private(&sock).expect_err("符号链接的锁文件不能跟");
+    assert!(!target.exists(), "跟着符号链接在别处建了文件");
+    assert!(
+        err.to_string().contains("daemon.sock.lock"),
+        "要点名锁文件：{err}"
+    );
+}

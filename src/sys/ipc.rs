@@ -101,13 +101,26 @@ mod imp {
 
         // 不截断、不删：这个文件只是个挂锁的地方，内容无所谓。O_CLOEXEC 是
         // 标准库默认带的——会话里的子进程拿不到它，守护进程一退锁就放。
+        // O_NOFOLLOW：锁文件要是个符号链接，不跟过去——既不在别处建文件，
+        // 也不去锁一个不归 dct 管的文件。
+        let path = lock_path(socket);
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .open(lock_path(socket))?;
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "打不开守护进程的锁文件 {}（{e}）。如果它不是你的（比如被 sudo 跑出来的 dct 建成了 root 的），或者是个符号链接，确认没有 dct 守护进程在跑之后把它删掉再试。",
+                        path.display()
+                    ),
+                )
+            })?;
         let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
             let e = io::Error::last_os_error();

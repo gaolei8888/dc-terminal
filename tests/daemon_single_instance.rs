@@ -93,3 +93,47 @@ fn a_second_daemon_refuses_and_leaves_the_first_reachable() {
     let _ = first.kill();
     let _ = first.wait();
 }
+
+/// 自动拉起的守护进程 stderr 是丢掉的（`client::spawn_daemon`）。起不来的
+/// 原因必须落在 `daemon.log` 里，否则用户无从查起。
+#[test]
+fn a_refused_daemon_leaves_the_reason_in_daemon_log() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = unique_binary(home.path());
+    let sock = home.path().join(".dct").join("daemon.sock");
+
+    let mut first = Command::new(&bin)
+        .arg("daemon")
+        .arg(&sock)
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(wait_for(|| Client::connect(&sock).is_ok(), 10));
+
+    let status = Command::new(&bin)
+        .arg("daemon")
+        .arg(&sock)
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    let _ = first.kill();
+    let _ = first.wait();
+    assert!(!status.success());
+
+    let log = std::fs::read_to_string(home.path().join(".dct").join("daemon.log"))
+        .expect("daemon.log 该在");
+    let line = log
+        .lines()
+        .find(|l| l.contains("已经在运行"))
+        .unwrap_or_else(|| panic!("daemon.log 里没有原因：{log}"));
+    assert!(
+        line.starts_with('['),
+        "要带时间戳，跟平稳重启失败那行一个样：{line}"
+    );
+}

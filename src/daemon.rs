@@ -89,7 +89,16 @@ pub(crate) fn run_with_hooks(
     // 建 socket、收紧权限、（Windows 上）留下 pid 文件，都在这一步里——
     // 「谁连得上谁就能以你的身份执行任意命令」，那道门的全部细节和它在
     // 两个平台上各能挡住什么，写在 `sys::ipc::bind_private`。
-    let listener = crate::sys::ipc::bind_private(socket)?;
+    //
+    // 起不来的原因要落进 `daemon.log`：自动拉起的守护进程 stderr 是丢掉的
+    // （`client::spawn_daemon`），不记下来用户就无从知道它为什么没起来。
+    let listener = match crate::sys::ipc::bind_private(socket) {
+        Ok(l) => l,
+        Err(e) => {
+            crate::client::append_daemon_log(socket, &format!("守护进程没能启动：{e}"));
+            return Err(e.into());
+        }
+    };
 
     // 「怎么让 AI 玩三消」的说明卡：只在 Mac 上装（玩游戏要 dco，dco 只有 Mac 版），并且要等 socket
     // 绑成功以后——被另一个守护进程占着的时候，这个进程马上就退出，不该留下一个会写文件的线程。

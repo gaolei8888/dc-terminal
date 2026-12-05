@@ -106,12 +106,20 @@ fn wait_old_gone(pid: u32, grace: Duration) -> bool {
 
 /// 失败原因追加一行到 `<socket 所在目录>/daemon.log`。写不进去就算了。
 fn log_swap_failure(socket: &Path, reason: &str) {
+    append_daemon_log(socket, &format!("平稳重启失败：{reason}"));
+}
+
+/// 往 `<socket 所在目录>/daemon.log` 追加一行 `[unix 秒] 内容`。写不进去就算了。
+///
+/// 这是那些 stderr 被丢掉的进程（`spawn_daemon` 拉起的守护进程、`__swap`）
+/// 唯一能留下话的地方。
+pub(crate) fn append_daemon_log(socket: &Path, text: &str) {
     let Some(dir) = socket.parent() else { return };
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let line = format!("[{secs}] 平稳重启失败：{reason}\n");
+    let line = format!("[{secs}] {text}\n");
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
