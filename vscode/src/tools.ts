@@ -1,7 +1,9 @@
 // dco / dcv / dct 的命令面板项：收参数 → 在一个**新开**的集成终端里跑现成命令。
 //
 // ⛔ 每次新开终端、不复用：往一个可能正停在提问上的终端里塞字，会答错问题。
-// ⛔ 参数一律经 `shellQuote` 再进命令行；输入框拒收换行和控制字符（换行会让终端提前执行）。
+// ⛔ 参数一律经 `shellQuote` 再进命令行；输入框拒收换行和控制字符。
+// ⛔ 命令行不打进用户自己的 shell（fish、PowerShell 的引号规则不同，单引号挡不住）：
+//    终端直接跑 `/bin/sh -c`，先把命令行印出来给人看，再 `exec` 它。
 // ⛔ 中途要确认的（`dct do` 的确认卡片等）由用户在那个终端里答，插件不替用户答。
 import { existsSync } from "node:fs";
 import * as os from "node:os";
@@ -36,11 +38,16 @@ export function resolveTool(name: "dco" | "dcv", exists: (p: string) => boolean,
   return candidates.find((p) => exists(p));
 }
 
-/** 每次都新开一个终端，标题写命令名。 */
+/** 给 `/bin/sh -c` 的脚本：先印 `$ 命令行`，再 `exec` 它（POSIX 引号规则，跟用户用什么 shell 无关）。 */
+export function terminalScript(exe: string, args: string[]): string {
+  const line = [exe, ...args].map(shellQuote).join(" ");
+  return `printf '%s\\n' ${shellQuote(`$ ${line}`)}; exec ${line}`;
+}
+
+/** 每次都新开一个终端，标题写命令名。程序退出后终端留着，输出看得见。 */
 export function runInTerminal(title: string, exe: string, args: string[]): void {
-  const term = vscode.window.createTerminal({ name: title });
+  const term = vscode.window.createTerminal({ name: title, shellPath: "/bin/sh", shellArgs: ["-c", terminalScript(exe, args)] });
   term.show();
-  term.sendText([exe, ...args].map(shellQuote).join(" "));
 }
 
 export type ToolId = "dctDo" | "gamePlay" | "dcoStatus" | "dcoDemo" | "dcvDrafts" | "dcvSearch" | "dcvShow" | "dcvStatus";

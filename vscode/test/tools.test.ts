@@ -1,7 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as vscode from "vscode";
 import { t } from "../src/i18n";
-import { isEntryName, resolveTool, runTool, shellQuote, validateArg, type ToolDeps } from "../src/tools";
+import { isEntryName, resolveTool, runTool, shellQuote, terminalScript, validateArg, type ToolDeps } from "../src/tools";
 
 type Fn = (...args: unknown[]) => unknown;
 const win = vscode.window as unknown as Record<string, Fn>;
@@ -28,7 +29,10 @@ beforeEach(() => {
   win.createTerminal = (opts) => {
     const term: FakeTerminal = { name: (opts as { name: string }).name, sent: [], shown: false };
     terminals.push(term);
-    return { sendText: (s: string) => term.sent.push(s), show: () => { term.shown = true; } };
+    const o = opts as { shellPath?: string; shellArgs?: string[] };
+    // 命令行在 `/bin/sh -c` 脚本里 `exec` 后面；记下它，和以前 sendText 的内容同形。
+    if (o.shellPath === "/bin/sh" && o.shellArgs?.[0] === "-c") term.sent.push(o.shellArgs[1]!.split("; exec ")[1]!);
+    return { sendText: (s: string) => term.sent.push(`TYPED:${s}`), show: () => { term.shown = true; } };
   };
   win.showQuickPick = (items) => {
     const next = pickQueue.shift();
@@ -73,6 +77,18 @@ describe("shellQuote / validateArg / isEntryName / resolveTool", () => {
     expect(resolveTool("dcv", (p) => p === "/usr/bin/dcv", "/h", "/usr/bin")).toBe("/usr/bin/dcv");
     expect(resolveTool("dco", (p) => p === "/h/.cargo/bin/dco", "/h", "")).toBe("/h/.cargo/bin/dco");
     expect(resolveTool("dco", () => false, "/h", "/usr/bin")).toBeUndefined();
+  });
+});
+
+describe("terminalScript", () => {
+  it("runs under /bin/sh, so arguments reach the program literally whatever the user's shell is", () => {
+    // fish 里单引号内的 \' 是转义、zsh 会展开开头的 =：都不能影响结果。
+    const weird = ["\\'; touch /tmp/dct-should-not-exist #", "ends with \\", "=cat", "it's $HOME `x` \"q\"", "发一条"];
+    const script = terminalScript(process.execPath, ["-e", "console.log(JSON.stringify(process.argv.slice(1)))", ...weird]);
+    const r = spawnSync("/bin/sh", ["-c", script], { encoding: "utf8" });
+    const lines = r.stdout.trim().split("\n");
+    expect(lines[0]!.startsWith("$ ")).toBe(true);
+    expect(JSON.parse(lines[lines.length - 1]!)).toEqual(weird);
   });
 });
 

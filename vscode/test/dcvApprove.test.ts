@@ -52,7 +52,9 @@ beforeEach(() => {
   win.createTerminal = (opts) => {
     const term: FakeTerminal = { name: (opts as { name: string }).name, sent: [] };
     terminals.push(term);
-    return { sendText: (s: string) => term.sent.push(s), show: () => undefined };
+    const o = opts as { shellPath?: string; shellArgs?: string[] };
+    if (o.shellPath === "/bin/sh" && o.shellArgs?.[0] === "-c") term.sent.push(o.shellArgs[1]!.split("; exec ")[1]!);
+    return { sendText: (s: string) => term.sent.push(`TYPED:${s}`), show: () => undefined };
   };
   win.showQuickPick = (items, ...rest) => {
     picks.push([items, ...rest]);
