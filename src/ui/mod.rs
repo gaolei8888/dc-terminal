@@ -1207,6 +1207,7 @@ pub fn run(
             match &mut app.view {
                 View::Attached(id) => {
                     let id = *id;
+                    reclaim_size_on_input(&mut app, id);
                     // 这里不走 `app.client()`：它需要 `&mut self`（整个 App），
                     // 跟上面 `&mut app.view` 这个字段级借用同时活着会撞借用检查——
                     // 直接查字段，`None` 归到跟真实断线一样的失败路径。
@@ -2082,6 +2083,25 @@ pub(crate) fn toggle_view_mode(app: &mut App) {
 /// 「7 号」要是已经换成了另一个项目里的另一个 agent，接着打的字和回车就会
 /// 落到那里去——所以不管停在哪一屏，都回看板重新拉一遍名单，让用户自己再
 /// 点进去。
+/// 要往会话里送东西（按键、粘贴、F5 粘图）之前调：**谁在打字，就按谁的尺寸**。
+///
+/// 一个会话只有一个终端尺寸，最后报的那一方说了算。同一个会话同时开在两处
+/// （终端里的 dct 和 VS Code 里的 `dct attach`），另一边报了它的尺寸之后，
+/// 这边的 `sent_size` 还记着「报过了」，主循环就再也不发 `Resize`——画面一直
+/// 按别人的窗口排版，铺不满或者被截掉。
+///
+/// 只在用户真的往里送东西时才抢回来：两边都只是看着的时候谁也不动，不会来回闪。
+/// 判据是行数——快照每行一条（`PtySession::screen_spans`），列数快照里没有；
+/// 只差宽度、高度相同的情况认不出来。
+pub(crate) fn reclaim_size_on_input(app: &mut App, id: u32) {
+    if let Some((sent_id, rows, _)) = app.sent_size {
+        let shown = app.screen.len();
+        if sent_id == id && shown > 0 && shown != usize::from(rows) {
+            app.sent_size = None;
+        }
+    }
+}
+
 /// `dct attach` 开的界面是不是已经离开了它那个会话。平常的 dct 永远是 false。
 pub(crate) fn attach_only_left(app: &App) -> bool {
     match app.attach_only {
