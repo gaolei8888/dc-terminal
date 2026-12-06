@@ -29,7 +29,7 @@
   ],
   "contributes": {
     "viewsContainers": {
-      "activitybar": [
+      "secondarySidebar": [
         {
           "id": "dct",
           "title": "dct",
@@ -56,13 +56,29 @@
         },
         "dct.openPathOn": {
           "type": "string",
-          "enum": ["cmdClick", "click"],
+          "enum": [
+            "cmdClick",
+            "click"
+          ],
           "enumDescriptions": [
             "Cmd+click (macOS) or Ctrl+click (elsewhere) opens a file path in a session page, like the integrated terminal. A plain click only selects. / 按住 Cmd（macOS）或 Ctrl（其他系统）点击才打开会话页里的文件路径，同集成终端；普通点击只做选择。",
             "A plain click opens a file path. / 普通点击就打开文件路径。"
           ],
           "default": "cmdClick",
           "markdownDescription": "How to open a file path shown in a dct session page. `cmdClick`: hold Cmd (macOS) or Ctrl (elsewhere) and click, like the integrated terminal; a plain click only selects text. `click`: a plain click opens it. / 点会话页里的文件路径时怎么打开。`cmdClick`：按住 Cmd（macOS）或 Ctrl（其他系统）再点，同集成终端，普通点击只选文字；`click`：普通点击就打开。"
+        },
+        "dct.boardScope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "all"
+          ],
+          "enumDescriptions": [
+            "Only sessions whose project folder is inside an open workspace folder. / 只看项目目录在当前打开的文件夹里的会话。",
+            "All sessions on this machine. / 本机全部会话。"
+          ],
+          "default": "project",
+          "markdownDescription": "Which sessions the dct board shows. A window with no folder open always shows all. / dct 看板显示哪些会话；没打开文件夹的窗口总是显示全部。"
         }
       }
     },
@@ -158,6 +174,20 @@
       {
         "command": "dct.tool.dcvApprove",
         "title": "dcv: Approve Draft"
+      },
+      {
+        "command": "dct.showAllProjects",
+        "title": "dct: Show Sessions of All Projects",
+        "icon": "$(filter-filled)"
+      },
+      {
+        "command": "dct.showCurrentProject",
+        "title": "dct: Show Only This Project's Sessions",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "dct.openAsking",
+        "title": "dct: Open a Session Waiting for You"
       }
     ],
     "menus": {
@@ -171,6 +201,16 @@
           "command": "dct.refresh",
           "when": "view == dct.board",
           "group": "navigation"
+        },
+        {
+          "command": "dct.showAllProjects",
+          "when": "view == dct.board && dct.boardScope != all",
+          "group": "navigation@1"
+        },
+        {
+          "command": "dct.showCurrentProject",
+          "when": "view == dct.board && dct.boardScope == all",
+          "group": "navigation@1"
         }
       ],
       "view/item/context": [

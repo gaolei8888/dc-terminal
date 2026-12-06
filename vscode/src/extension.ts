@@ -11,13 +11,29 @@ import { sendMessage } from "./message";
 import { SessionPanel } from "./sessionPanel";
 import { TOOL_IDS, runTool } from "./tools";
 import { approveDraft, registerDcvProvider } from "./dcvApprove";
+import { readScope, type BoardScope } from "./scope";
+import { AskingStatusBar } from "./statusBar";
 
 const COMMAND_IDS = [
   "dct.refresh", "dct.open", "dct.newSession", "dct.stop", "dct.kill", "dct.undo", "dct.diff",
   "dct.openDiffFile", "dct.startDaemon", "dct.restartDaemon", "dct.openSettings", "dct.message",
   ...TOOL_IDS.map((id) => `dct.tool.${id}`),
   "dct.tool.dcvApprove",
+  "dct.showAllProjects", "dct.showCurrentProject", "dct.openAsking",
 ];
+
+function currentScope(): BoardScope {
+  return readScope(vscode.workspace.getConfiguration("dct").get("boardScope"));
+}
+
+function workspaceFolders(): string[] {
+  return (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file").map((f) => f.uri.fsPath);
+}
+
+/** 范围存在用户设置里（所有窗口一起变）；`dct.boardScope` 上下文键决定标题栏显示哪个按钮。 */
+async function setScope(scope: BoardScope): Promise<void> {
+  await vscode.workspace.getConfiguration("dct").update("boardScope", scope, vscode.ConfigurationTarget.Global);
+}
 
 /** Windows：只显示一行说明，不建任何连接。 */
 function activateUnsupported(context: vscode.ExtensionContext): void {
@@ -55,7 +71,10 @@ export function activate(context: vscode.ExtensionContext): void {
       watchRestarts: (c) => SessionPanel.watchRestarts(c),
     },
   });
+  const statusBar = new AskingStatusBar();
   const board = new BoardProvider(manager.board, {
+    scope: () => ({ scope: currentScope(), folders: workspaceFolders() }),
+    onSessions: (list, instance) => statusBar.update(list, instance),
     hasDct: () => currentDctPath() !== undefined,
     // 版本对不上时用新连接探；好了就换连接（经 lifecycle，顺带停掉它自己的重启轮询）。
     probe: () => probeFresh(create),
@@ -117,6 +136,16 @@ export function activate(context: vscode.ExtensionContext): void {
     // 批准 dcv 草稿：先在只读标签里看正文，确认后带 --sha 跑。
     registerDcvProvider(),
     vscode.commands.registerCommand("dct.tool.dcvApprove", () => approveDraft()),
+    vscode.commands.registerCommand("dct.showAllProjects", () => setScope("all")),
+    vscode.commands.registerCommand("dct.showCurrentProject", () => setScope("project")),
+    vscode.commands.registerCommand("dct.openAsking", () => statusBar.open()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (!e.affectsConfiguration("dct.boardScope")) return;
+      syncScopeContext();
+      board.redraw();
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => board.redraw()),
+    statusBar,
     {
       dispose: () => {
         lifecycle.dispose();
@@ -126,7 +155,12 @@ export function activate(context: vscode.ExtensionContext): void {
       },
     },
   );
+  syncScopeContext();
   board.start();
+}
+
+function syncScopeContext(): void {
+  void vscode.commands.executeCommand("setContext", "dct.boardScope", currentScope());
 }
 
 function toOpenTarget(arg: unknown): OpenTarget | undefined {

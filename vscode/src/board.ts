@@ -4,6 +4,7 @@ import { InstanceChangedError, MismatchError, isDaemonAbsent, type DaemonConnect
 import { t } from "./i18n";
 import type { ProbeResult } from "./lifecycle";
 import { PROTOCOL_VERSION, type FileStat, type SessionInfo, type SessionState } from "./protocol";
+import { filterByScope, type BoardScope } from "./scope";
 
 export { sessionLabel };
 
@@ -71,6 +72,10 @@ export interface BoardOptions {
   onRecovered?: () => void;
   /** 版本对不上时多久探一次，默认 3000ms。 */
   mismatchProbeMs?: number;
+  /** 看板只显示哪些会话：范围 + 当前工作区文件夹。不给 = 全部。每次画树时现读。 */
+  scope?: () => { scope: BoardScope; folders: string[] };
+  /** 每次拿到新列表（或清空）之后调：状态栏「在等你」用。⛔ 给的是全部会话，不按范围过滤。 */
+  onSessions?: (list: SessionInfo[], instance: number | null) => void;
 }
 
 export class BoardProvider implements vscode.TreeDataProvider<Node> {
@@ -131,6 +136,11 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     void this.poll();
   }
 
+  /** 只重画、不重拉（范围或工作区文件夹变了）。 */
+  redraw(): void {
+    if (!this.disposed) this.changed.fire(undefined);
+  }
+
   /** 看板现在用的连接：会话命令也走它，行上的实例和它比。 */
   connection(): DaemonConnection {
     return this.conn;
@@ -174,6 +184,7 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     this.status = undefined;
     this.failures = 0;
     this.notifier = new AskingNotifier();
+    this.options.onSessions?.([], null);
     if (!this.disposed) this.changed.fire(undefined);
   }
 
@@ -219,7 +230,10 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
     } finally {
       if (gen === this.generation) this.polling = false;
     }
-    if (!this.disposed && gen === this.generation) this.changed.fire(undefined);
+    if (!this.disposed && gen === this.generation) {
+      this.options.onSessions?.(this.sessions, this.instance);
+      this.changed.fire(undefined);
+    }
   }
 
   private async probeMismatch(): Promise<void> {
@@ -277,7 +291,13 @@ export class BoardProvider implements vscode.TreeDataProvider<Node> {
       if (this.status === undefined && this.sessions.length === 0) return [{ kind: "info", text: t("connecting") }];
       if (this.status === "ok" && this.sessions.length === 0) return [{ kind: "info", text: t("noSessions") }];
       const instance = this.instance;
-      return groupSessions(this.sessions).map((g) => ({ kind: "project", dir: g.dir, sessions: g.sessions, instance }));
+      const view = this.options.scope?.();
+      const visible = view === undefined ? this.sessions : filterByScope(this.sessions, view.scope, view.folders);
+      if (this.status === "ok" && visible.length === 0) {
+        // 别的项目有会话、这个项目没有：说清楚，并给一个「看全部」的入口。
+        return [{ kind: "info", text: t("noSessionsHere", String(this.sessions.length)), command: "dct.showAllProjects" }];
+      }
+      return groupSessions(visible).map((g) => ({ kind: "project", dir: g.dir, sessions: g.sessions, instance }));
     }
     if (node.kind === "project") {
       // ⛔ 不能读 this.instance：VS Code 可能在下一次 List（换了实例）之后才展开这个旧节点。

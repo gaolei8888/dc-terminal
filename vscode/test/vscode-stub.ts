@@ -204,3 +204,39 @@ Object.assign(window, {
   showQuickPick: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
   showOpenDialog: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
 });
+
+// ---- 状态栏「在等你」 ----
+export enum StatusBarAlignment {
+  Left = 1,
+  Right = 2,
+}
+export class FakeStatusBarItem {
+  text = "";
+  tooltip: string | undefined;
+  name: string | undefined;
+  command: string | undefined;
+  visible = false;
+  disposed = false;
+  constructor(
+    readonly id: string,
+    readonly alignment: StatusBarAlignment,
+    readonly priority: number,
+  ) {}
+  show(): void {
+    this.visible = true;
+  }
+  hide(): void {
+    this.visible = false;
+  }
+  dispose(): void {
+    this.disposed = true;
+  }
+}
+export const createdStatusBarItems: FakeStatusBarItem[] = [];
+Object.assign(window, {
+  createStatusBarItem: (id: string, alignment: StatusBarAlignment, priority: number): FakeStatusBarItem => {
+    const item = new FakeStatusBarItem(id, alignment, priority);
+    createdStatusBarItems.push(item);
+    return item;
+  },
+});
