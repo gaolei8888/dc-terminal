@@ -63,8 +63,14 @@ export class EventEmitter<T> {
 export const ViewColumn = { Active: -1, Beside: -2, One: 1 } as const;
 
 export class Uri {
-  readonly scheme = "file";
-  constructor(readonly path: string) {}
+  constructor(
+    readonly path: string,
+    readonly scheme: string = "file",
+    readonly query: string = "",
+  ) {}
+  static from(c: { scheme: string; path?: string; query?: string }): Uri {
+    return new Uri(c.path ?? "", c.scheme, c.query ?? "");
+  }
   get fsPath(): string {
     return this.path;
   }
@@ -86,7 +92,16 @@ const configEmitter = new EventEmitter<{ affectsConfiguration(section: string): 
 export function fireConfigChange(...sections: string[]): void {
   configEmitter.fire({ affectsConfiguration: (s) => sections.some((x) => x === s || x.startsWith(s + ".")) });
 }
+/** 只读内容提供器（按 scheme 登记）；`openTextDocument` 从它取内容。 */
+export const contentProviders = new Map<string, { provideTextDocumentContent(uri: Uri): string | undefined }>();
+
 export const workspace = {
+  registerTextDocumentContentProvider: (scheme: string, p: { provideTextDocumentContent(uri: Uri): string | undefined }) => {
+    contentProviders.set(scheme, p);
+    return { dispose: () => contentProviders.delete(scheme) };
+  },
+  openTextDocument: (uri: Uri) =>
+    Promise.resolve({ uri, getText: () => contentProviders.get(uri.scheme)?.provideTextDocumentContent(uri) ?? "" }),
   onDidChangeConfiguration: configEmitter.event,
   workspaceFolders: undefined as { uri: Uri }[] | undefined,
   getConfiguration: (section: string) => ({

@@ -10,11 +10,13 @@ import { ConnectionManager, Lifecycle, modalConfirm, probeFresh, readDctSetting,
 import { sendMessage } from "./message";
 import { SessionPanel } from "./sessionPanel";
 import { TOOL_IDS, runTool } from "./tools";
+import { approveDraft, registerDcvProvider } from "./dcvApprove";
 
 const COMMAND_IDS = [
   "dct.refresh", "dct.open", "dct.newSession", "dct.stop", "dct.kill", "dct.undo", "dct.diff",
   "dct.openDiffFile", "dct.startDaemon", "dct.restartDaemon", "dct.openSettings", "dct.message",
   ...TOOL_IDS.map((id) => `dct.tool.${id}`),
+  "dct.tool.dcvApprove",
 ];
 
 /** Windows：只显示一行说明，不建任何连接。 */
@@ -112,6 +114,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("dct.message", (arg: unknown) => sendMessage({ board, createConnection: create }, arg)),
     // dco / dcv / dct 命令：每条在新开的集成终端里跑。
     ...TOOL_IDS.map((id) => vscode.commands.registerCommand(`dct.tool.${id}`, () => runTool(id))),
+    // 批准 dcv 草稿：先在只读标签里看正文，确认后带 --sha 跑。
+    registerDcvProvider(),
+    vscode.commands.registerCommand("dct.tool.dcvApprove", () => approveDraft()),
     {
       dispose: () => {
         lifecycle.dispose();

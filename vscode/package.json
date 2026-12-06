@@ -154,6 +154,10 @@
       {
         "command": "dct.tool.dcvStatus",
         "title": "dcv: Status"
+      },
+      {
+        "command": "dct.tool.dcvApprove",
+        "title": "dcv: Approve Draft"
       }
     ],
     "menus": {
