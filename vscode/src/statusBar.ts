@@ -18,7 +18,9 @@ export class AskingStatusBar {
   private instance: number | null = null;
 
   constructor() {
-    this.item = vscode.window.createStatusBarItem("dct.asking", vscode.StatusBarAlignment.Left, 100);
+    // 优先级给得高：左段从高到低排，窗口窄时排在后面的会被挤掉。紧跟远程指示器（`><`），
+    // 排在 Git 分支名这些前面——它是侧栏关着时唯一的入口，不能先被挤没。
+    this.item = vscode.window.createStatusBarItem("dct.asking", vscode.StatusBarAlignment.Left, 10_000);
     this.item.name = "dct";
     this.item.command = "dct.openAsking";
     this.update([], null);
