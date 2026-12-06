@@ -122,6 +122,38 @@
         "command": "dct.message",
         "title": "dct: Message a Session",
         "icon": "$(mail)"
+      },
+      {
+        "command": "dct.tool.dctDo",
+        "title": "dct: Publish to Platform (dct do)"
+      },
+      {
+        "command": "dct.tool.gamePlay",
+        "title": "dct: Play Match-3 (dct game play)"
+      },
+      {
+        "command": "dct.tool.dcoStatus",
+        "title": "dco: Status"
+      },
+      {
+        "command": "dct.tool.dcoDemo",
+        "title": "dco: Demo"
+      },
+      {
+        "command": "dct.tool.dcvDrafts",
+        "title": "dcv: Drafts Waiting for You"
+      },
+      {
+        "command": "dct.tool.dcvSearch",
+        "title": "dcv: Search Memory"
+      },
+      {
+        "command": "dct.tool.dcvShow",
+        "title": "dcv: Show Entry"
+      },
+      {
+        "command": "dct.tool.dcvStatus",
+        "title": "dcv: Status"
       }
     ],
     "menus": {
