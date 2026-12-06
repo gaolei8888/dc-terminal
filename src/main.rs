@@ -19,6 +19,9 @@ dct —— vibe coding 终端
   dct kill <会话号> 强制杀掉，不给它收尾的时间；可以给多个
   dct kill --all   强制杀掉全部会话
   dct prune        把已经停掉的会话从列表里清掉
+  dct attach <会话号>
+                   只打开这一个会话（VS Code 插件在终端标签里用）；F2 关闭。
+                   不拉起守护进程，不回看板
   dct install <名字> 装一个 agent（claude / codex / qwen / opencode）。
                    缺 Node 运行时会自己补上一份，只给 dct 自己用
   dct install git  装一份便携 git（Windows）。dct 每轮对话前给项目拍快照
@@ -124,6 +127,17 @@ fn main() -> Result<()> {
             // 而「3 号根本没停成」如果只体现在 stderr 上，后面那半句照样会跑。
             std::process::exit(code)
         }
+        Some("attach") => {
+            let id = match &args[1..] {
+                [n] => n.parse::<u32>().ok(),
+                _ => None,
+            };
+            let Some(id) = id else {
+                eprintln!("用法：dct attach <会话号>");
+                std::process::exit(2)
+            };
+            std::process::exit(run_attach(id)?)
+        }
         Some("kill") => {
             let target = dct::cli::parse_target_args(&args[1..], cli_lang(), "kill");
             let code = dct::cli::run_kill(&socket_path(), cli_lang(), target)?;
@@ -212,6 +226,46 @@ fn cli_lang() -> dct::i18n::Lang {
     })
 }
 
+/// `dct attach <会话号>`：只为这一个会话开界面（VS Code 插件的终端标签就是它）。
+///
+/// 跟 `run_ui` 不同，这里**只问不拉、也不问**：守护进程没在跑、版本对不上、
+/// 会话不存在，都印一句话退 1。开它的是插件，插件自己有「启动 / 重启」的入口，
+/// 而且重启会断掉所有会话，不能在一个终端标签里顺手按一下 y 就做了。
+fn run_attach(id: u32) -> Result<i32> {
+    let sock = socket_path();
+    let lang = cli_lang();
+    let zh = matches!(lang, Lang::Zh);
+    let Ok(mut client) = Client::connect(&sock) else {
+        eprintln!("{}", text(Key::NoDaemonRunning, lang));
+        return Ok(1);
+    };
+    if daemon_status(client.protocol()) == DaemonStatus::Stale {
+        eprintln!(
+            "{}",
+            if zh {
+                "在跑的 dct 守护进程是旧版本，先重启它（dct restart）。"
+            } else {
+                "The running dct daemon is an older version. Restart it first (dct restart)."
+            }
+        );
+        return Ok(1);
+    }
+    let local = match client.call(dct::proto::Request::List)? {
+        dct::proto::Response::Sessions(v) => v.iter().any(|s| s.id == id && s.machine.is_none()),
+        other => anyhow::bail!("守护进程答非所问：{other:?}"),
+    };
+    if !local {
+        eprintln!(
+            "{}",
+            if zh { format!("本机没有 {id} 号会话。") } else { format!("There is no session {id} on this computer.") }
+        );
+        return Ok(1);
+    }
+    let mode = dct::ui::ViewMode::Grid;
+    dct::ui::run(client, std::env::current_dir()?, lang, sock, mode, Some(id))?;
+    Ok(0)
+}
+
 fn run_ui() -> Result<()> {
     let sock = socket_path();
     let exe = std::env::current_exe()?;
@@ -272,7 +326,7 @@ fn run_ui() -> Result<()> {
     // 新装默认九宫格：列表在宽屏上是一屏留白，而九宫格直接给出每个
     // 会话在干什么——后者才是「一屏管好几个 agent」这件事的样子。
     let mode = dct::settings::load_view_mode(&settings).unwrap_or(dct::ui::ViewMode::Grid);
-    dct::ui::run(client, std::env::current_dir()?, lang, sock.clone(), mode)
+    dct::ui::run(client, std::env::current_dir()?, lang, sock.clone(), mode, None)
 }
 
 /// 没有终端时 `dct restart` 走的那半条路：只把守护进程拉起来，不开界面。

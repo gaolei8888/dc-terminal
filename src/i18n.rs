@@ -2185,6 +2185,37 @@ pub mod msg {
         )
     }
 
+    /// `dct attach` 开的界面：F2 关掉这个终端标签，没有看板可回。
+    pub fn session_title_attached(lang: Lang, id: u32, project: &str) -> String {
+        t!(
+            lang,
+            en: format!("Session {id} · {project} —— F2 closes"),
+            zh: format!("会话 {id} · {project} —— F2 关闭"),
+        )
+    }
+
+    pub fn session_title_attached_disconnected(lang: Lang, id: u32, project: &str) -> String {
+        t!(
+            lang,
+            en: format!("Session {id} · {project} (disconnected, may be out of date) —— F2 closes"),
+            zh: format!("会话 {id} · {project}（连接已断开，画面可能过期）—— F2 关闭"),
+        )
+    }
+
+    /// `dct attach` 底栏左段。
+    pub fn close_f2(lang: Lang) -> String {
+        t!(lang, en: "F2 close".to_string(), zh: "F2 关闭".to_string())
+    }
+
+    /// `dct attach` 里按 F3/F8：这里不换会话。
+    pub fn switch_sessions_elsewhere(lang: Lang) -> String {
+        t!(
+            lang,
+            en: "This tab shows one session. Pick another in the dct list.".to_string(),
+            zh: "这个标签只看这一个会话；换会话请在 dct 列表里点。".to_string(),
+        )
+    }
+
     pub fn session_title_disconnected(lang: Lang, id: u32, project: &str) -> String {
         t!(
             lang,

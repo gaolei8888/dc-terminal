@@ -6,12 +6,6 @@ export const env = { language: "zh-cn" };
 /** 测试可替换这两个函数来观察调用。 */
 export const window = {
   showInformationMessage: (..._args: unknown[]): Thenable<string | undefined> => Promise.resolve(undefined),
-  // 类在文件后面定义；箭头函数到调用时才取，届时已经有了。
-  createWebviewPanel: (viewType: string, title: string, _column: unknown, options: unknown): FakeWebviewPanel => {
-    const p = new FakeWebviewPanel(viewType, title, options);
-    createdPanels.push(p);
-    return p;
-  },
 };
 // 进度提示：直接跑任务（测试里不显示）。
 export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 } as const;
@@ -58,7 +52,7 @@ export class EventEmitter<T> {
   }
 }
 
-// ---- 会话页（Task 5）用到的部分 ----
+// ---- 会话命令、配置用到的部分 ----
 
 export const ViewColumn = { Active: -1, Beside: -2, One: 1 } as const;
 
@@ -113,94 +107,71 @@ export const workspace = {
   }),
 };
 
-export class FakeWebview {
-  html = "";
-  options: unknown;
-  readonly cspSource = "stub-csp";
-  readonly posted: unknown[] = [];
-  private readonly received = new EventEmitter<unknown>();
-  readonly onDidReceiveMessage = this.received.event;
-  asWebviewUri(u: Uri): Uri {
-    return u;
-  }
-  postMessage(m: unknown): Thenable<boolean> {
-    this.posted.push(m);
-    return Promise.resolve(true);
-  }
-  /** 测试用：模拟页面发来一条消息。 */
-  send(m: unknown): void {
-    this.received.fire(m);
-  }
-}
-
-export class FakeWebviewPanel {
-  readonly webview = new FakeWebview();
-  visible = true;
-  disposed = false;
-  reveals = 0;
-  private readonly disposeEmitter = new EventEmitter<void>();
-  private readonly viewEmitter = new EventEmitter<{ webviewPanel: FakeWebviewPanel }>();
-  readonly onDidDispose = this.disposeEmitter.event;
-  readonly onDidChangeViewState = this.viewEmitter.event;
-  constructor(
-    readonly viewType: string,
-    public title: string,
-    readonly options: unknown,
-  ) {}
-  reveal(): void {
-    this.reveals += 1;
-  }
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.disposeEmitter.fire();
-  }
-  /** 测试用：切换可见性。 */
-  setVisible(v: boolean): void {
-    this.visible = v;
-    this.viewEmitter.fire({ webviewPanel: this });
-  }
-}
-
-export const createdPanels: FakeWebviewPanel[] = [];
-
-// ---- 复制 / 粘贴 / 拖放（Task 6）用到的部分 ----
-
-/** 测试替换 `writeText` 来观察写了什么。 */
-export const clipboardStub = {
-  writeText: (_text: string): Thenable<void> => Promise.resolve(),
-};
-(env as unknown as { clipboard: typeof clipboardStub }).clipboard = clipboardStub;
-
-(window as unknown as { showWarningMessage: (...args: unknown[]) => Thenable<unknown> }).showWarningMessage = () =>
-  Promise.resolve(undefined);
-
-/** `vscode.Uri.parse` 的替身：只认得出 scheme 和 file: 的本机路径，够插件用。 */
-(Uri as unknown as { parse: (value: string, strict?: boolean) => { scheme: string; fsPath: string } }).parse = (value: string) => {
-  const u = new URL(value);
-  const scheme = u.protocol.replace(/:$/, "");
-  return { scheme, fsPath: scheme === "file" ? fileURLToPath(u) : u.pathname };
-};
-
-// ---- 点路径开文件（Task 7） ----
-export class Position {
-  constructor(
-    readonly line: number,
-    readonly character: number,
-  ) {}
-}
-export class Range {
-  readonly start: Position;
-  readonly end: Position;
-  constructor(sl: number, sc: number, el: number, ec: number) {
-    this.start = new Position(sl, sc);
-    this.end = new Position(el, ec);
-  }
-}
-
 // ---- 会话命令（Task 8） ----
 Object.assign(window, {
   showErrorMessage: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
   showQuickPick: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
   showOpenDialog: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
+});
+
+// ---- 状态栏「在等你」 ----
+export enum StatusBarAlignment {
+  Left = 1,
+  Right = 2,
+}
+export class FakeStatusBarItem {
+  text = "";
+  tooltip: string | undefined;
+  name: string | undefined;
+  command: string | undefined;
+  visible = false;
+  disposed = false;
+  constructor(
+    readonly id: string,
+    readonly alignment: StatusBarAlignment,
+    readonly priority: number,
+  ) {}
+  show(): void {
+    this.visible = true;
+  }
+  hide(): void {
+    this.visible = false;
+  }
+  dispose(): void {
+    this.disposed = true;
+  }
+}
+export const createdStatusBarItems: FakeStatusBarItem[] = [];
+Object.assign(window, {
+  createStatusBarItem: (id: string, alignment: StatusBarAlignment, priority: number): FakeStatusBarItem => {
+    const item = new FakeStatusBarItem(id, alignment, priority);
+    createdStatusBarItems.push(item);
+    return item;
+  },
+});
+
+// ---- 会话开在终端里（dct attach） ----
+export const TerminalLocation = { Panel: 1, Editor: 2 } as const;
+export class FakeTerminal {
+  exitStatus: { code: number | undefined } | undefined;
+  shown = 0;
+  constructor(readonly options: Record<string, unknown>) {}
+  show(): void {
+    this.shown += 1;
+  }
+}
+export const createdTerminals: FakeTerminal[] = [];
+export const terminalEvents = {
+  close: new EventEmitter<FakeTerminal>(),
+  active: new EventEmitter<FakeTerminal | undefined>(),
+};
+Object.assign(window, {
+  activeTerminal: undefined as FakeTerminal | undefined,
+  createTerminal: (options: Record<string, unknown>): FakeTerminal => {
+    const term = new FakeTerminal(options);
+    createdTerminals.push(term);
+    return term;
+  },
+  onDidCloseTerminal: terminalEvents.close.event,
+  onDidChangeActiveTerminal: terminalEvents.active.event,
 });

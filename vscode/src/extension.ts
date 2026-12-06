@@ -8,16 +8,32 @@ import { DaemonConnection, defaultSocketPath } from "./daemon";
 import { t } from "./i18n";
 import { ConnectionManager, Lifecycle, modalConfirm, probeFresh, readDctSetting, resolveDctPath, terminalLauncher } from "./lifecycle";
 import { sendMessage } from "./message";
-import { SessionPanel } from "./sessionPanel";
 import { TOOL_IDS, runTool } from "./tools";
 import { approveDraft, registerDcvProvider } from "./dcvApprove";
+import { readScope, type BoardScope } from "./scope";
+import { AskingStatusBar } from "./statusBar";
+import { SessionTerminals } from "./sessionTerminal";
 
 const COMMAND_IDS = [
   "dct.refresh", "dct.open", "dct.newSession", "dct.stop", "dct.kill", "dct.undo", "dct.diff",
   "dct.openDiffFile", "dct.startDaemon", "dct.restartDaemon", "dct.openSettings", "dct.message",
   ...TOOL_IDS.map((id) => `dct.tool.${id}`),
   "dct.tool.dcvApprove",
+  "dct.showAllProjects", "dct.showCurrentProject", "dct.openAsking",
 ];
+
+function currentScope(): BoardScope {
+  return readScope(vscode.workspace.getConfiguration("dct").get("boardScope"));
+}
+
+function workspaceFolders(): string[] {
+  return (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file").map((f) => f.uri.fsPath);
+}
+
+/** 范围存在用户设置里（所有窗口一起变）；`dct.boardScope` 上下文键决定标题栏显示哪个按钮。 */
+async function setScope(scope: BoardScope): Promise<void> {
+  await vscode.workspace.getConfiguration("dct").update("boardScope", scope, vscode.ConfigurationTarget.Global);
+}
 
 /** Windows：只显示一行说明，不建任何连接。 */
 function activateUnsupported(context: vscode.ExtensionContext): void {
@@ -43,19 +59,17 @@ export function activate(context: vscode.ExtensionContext): void {
     activateUnsupported(context);
     return;
   }
-  // 两条连接互不排队：看板一条（每秒 List），所有会话页共用一条（每页 ~60ms Screen）。
-  // 换连接（起守护进程 / 重启之后）统一走 manager：先关会话页，再换新连接，最后关旧的。
+  // 看板一条连接（每秒 List）。会话开在终端里跑 `dct attach`，自己连守护进程。
+  // 换连接（起守护进程 / 重启之后）统一走 manager：先换新连接，再关旧的。
   const socket = defaultSocketPath();
   const create = (): DaemonConnection => new DaemonConnection(socket);
   const manager = new ConnectionManager<DaemonConnection>({
     create,
-    panels: {
-      closeAll: () => SessionPanel.closeAll(),
-      useConnection: (c) => SessionPanel.useConnection(c),
-      watchRestarts: (c) => SessionPanel.watchRestarts(c),
-    },
   });
+  const statusBar = new AskingStatusBar();
   const board = new BoardProvider(manager.board, {
+    scope: () => ({ scope: currentScope(), folders: workspaceFolders() }),
+    onSessions: (list, instance) => statusBar.update(list, instance),
     hasDct: () => currentDctPath() !== undefined,
     // 版本对不上时用新连接探；好了就换连接（经 lifecycle，顺带停掉它自己的重启轮询）。
     probe: () => probeFresh(create),
@@ -72,20 +86,20 @@ export function activate(context: vscode.ExtensionContext): void {
     probe: () => probeFresh(create),
   });
 
-  // 守护进程重启过：会话页已在监听器里同步关掉；这里是下一拍的后续。
-  SessionPanel.setup(context.extensionUri, (closed) => {
-    board.refresh();
-    if (closed > 0) void vscode.window.showInformationMessage(t("daemonRestarted"));
-  });
-  // 会话页共用连接 + 看板那条连接先发现重启时同样关掉所有会话页：manager 管。
   manager.attach(board);
+
+  // 会话开在底部终端里（`dct attach`）：画面和按键都归 dct 自己。
+  const terminals = new SessionTerminals({
+    dctPath: currentDctPath,
+    currentInstance: () => board.connection().currentInstance() ?? null,
+    refresh: () => board.refresh(),
+    openSettings: () => void vscode.commands.executeCommand("workbench.action.openSettings", "dct.path"),
+  });
 
   // 会话命令走看板那条连接：行上的实例来自它的 List，比对和发送都在同一条连接上。
   const env: CommandEnv = {
     board,
-    openSession: (target) => {
-      if (SessionPanel.open(target) === undefined) board.refresh();
-    },
+    openSession: (target) => void terminals.open(target),
   };
 
   context.subscriptions.push(
@@ -95,7 +109,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // 点树行 / 提示 → OpenTarget；行内按钮 → 树节点本身。只有会话号、不知道实例的一概不开。
       const target = toOpenTarget(arg);
       if (target === undefined) return;
-      if (SessionPanel.open(target) === undefined) board.refresh();
+      terminals.open(target);
     }),
     vscode.commands.registerCommand("dct.startDaemon", () =>
       lifecycle.start().catch((e: unknown) => void vscode.window.showErrorMessage(t("startFailed", String(e)))),
@@ -117,16 +131,31 @@ export function activate(context: vscode.ExtensionContext): void {
     // 批准 dcv 草稿：先在只读标签里看正文，确认后带 --sha 跑。
     registerDcvProvider(),
     vscode.commands.registerCommand("dct.tool.dcvApprove", () => approveDraft()),
+    vscode.commands.registerCommand("dct.showAllProjects", () => setScope("all")),
+    vscode.commands.registerCommand("dct.showCurrentProject", () => setScope("project")),
+    vscode.commands.registerCommand("dct.openAsking", () => statusBar.open()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (!e.affectsConfiguration("dct.boardScope")) return;
+      syncScopeContext();
+      board.redraw();
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => board.redraw()),
+    statusBar,
+    terminals,
     {
       dispose: () => {
         lifecycle.dispose();
-        SessionPanel.closeAll();
         board.dispose();
         manager.dispose();
       },
     },
   );
+  syncScopeContext();
   board.start();
+}
+
+function syncScopeContext(): void {
+  void vscode.commands.executeCommand("setContext", "dct.boardScope", currentScope());
 }
 
 function toOpenTarget(arg: unknown): OpenTarget | undefined {

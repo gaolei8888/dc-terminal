@@ -1,9 +1,8 @@
-// 页面点路径 → 主进程：把页面给的路径文字解析成本机绝对路径。页面发来的一切都不可信。
+// 把看板上显示的路径文字（「看改动」里的文件）解析成本机绝对路径。
 import * as os from "node:os";
 import * as path from "node:path";
 
 export const MAX_LINK_PATH_CHARS = 4096;
-export const MAX_LINK_NUMBER = 10_000_000;
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"]);
 

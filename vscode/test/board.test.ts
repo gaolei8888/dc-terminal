@@ -95,6 +95,38 @@ describe("BoardProvider", () => {
     b.dispose();
   });
 
+  it("shows only this project's sessions, with a way out when it has none", async () => {
+    const c = new FakeConn();
+    c.list = [s(1, "/w/app", 5), s(2, "/w/other", 9)];
+    let view: { scope: "project" | "all"; folders: string[] } = { scope: "project", folders: ["/w/app"] };
+    const b = new BoardProvider(asConn(c), { scope: () => view });
+    b.start();
+    await flush();
+    expect(b.getChildren().map((n) => (n.kind === "project" ? n.dir : n.kind))).toEqual(["/w/app"]);
+    view = { scope: "project", folders: ["/w/empty"] };
+    const [row] = b.getChildren();
+    expect(row).toMatchObject({ kind: "info", command: "dct.showAllProjects" });
+    view = { scope: "all", folders: ["/w/empty"] };
+    expect(b.getChildren().map((n) => (n.kind === "project" ? n.dir : n.kind))).toEqual(["/w/other", "/w/app"]);
+    b.dispose();
+  });
+
+  it("hands every list (unfiltered) and every clear to onSessions", async () => {
+    const c = new FakeConn();
+    c.list = [s(1, "/w/app", 5, { state: "Asking" }), s(2, "/w/other", 9)];
+    const seen: [number, number | null][] = [];
+    const b = new BoardProvider(asConn(c), {
+      scope: () => ({ scope: "project", folders: ["/w/app"] }),
+      onSessions: (list, inst) => seen.push([list.length, inst]),
+    });
+    b.start();
+    await flush();
+    expect(seen.at(-1)).toEqual([2, 7]);
+    c.onInstanceChanged.fire();
+    expect(seen.at(-1)).toEqual([0, null]);
+    b.dispose();
+  });
+
   it("rows keep the instance of the list their project node came from", async () => {
     const c = new FakeConn();
     c.list = [s(1, "/w/app", 5)];

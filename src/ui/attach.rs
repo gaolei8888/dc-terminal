@@ -128,6 +128,10 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     if key.code == KeyCode::F(2) {
         app.view = super::home_view(app);
         app.need_sessions = true;
+    } else if app.attach_only.is_some() && super::grid::session_jump(&key).is_some() {
+        // `dct attach`：一个终端标签就是一个会话。跳到别的会话，标签上写的
+        // 和里面贴着的就对不上了；换会话交给开这个标签的那一边（VS Code 的列表）。
+        app.message = crate::i18n::msg::switch_sessions_elsewhere(app.lang).into();
     } else if let Some(dir) = super::grid::session_jump(&key) {
         // F3 = 直接切到下一个在跑的会话，不用先退回看板；Shift/Ctrl+F3 和
         // F8 = 上一个（修饰键规则见 `grid::session_jump`）。选 F 键沿用
@@ -485,10 +489,12 @@ pub(crate) fn draw(f: &mut Frame, area: Rect, app: &mut App) {
             }
         })
         .unwrap_or_default();
-    let title = if app.connected {
-        crate::i18n::msg::session_title(app.lang, id, &here)
-    } else {
-        crate::i18n::msg::session_title_disconnected(app.lang, id, &here)
+    let title = match (app.connected, app.attach_only.is_some()) {
+        (true, false) => crate::i18n::msg::session_title(app.lang, id, &here),
+        (false, false) => crate::i18n::msg::session_title_disconnected(app.lang, id, &here),
+        // `dct attach`：F2 关掉这个标签，不是回看板。
+        (true, true) => crate::i18n::msg::session_title_attached(app.lang, id, &here),
+        (false, true) => crate::i18n::msg::session_title_attached_disconnected(app.lang, id, &here),
     };
     // 实色档：标题条占一行、自己铺底色，会话内容区不再画任何边框。
     // 断连时整条标题换成红底黑字——原来那条红色边框只有一像素宽的观感，
@@ -1124,6 +1130,50 @@ mod tests {
             "当前项目必须跟着人走到 b——否则 F2 回看板时屏幕和状态各说各话"
         );
         assert_eq!(app.selected_session().map(|s| s.id), Some(2));
+    }
+
+    /// `dct attach`：一个终端标签一个会话。F3 不跳（标签和会话会对不上），给一句话；
+    /// F2 离开会话，主循环看见 `attach_only_left` 就退出，不回看板。
+    #[test]
+    fn attach_only_f3_stays_and_f2_leaves() {
+        let (mut app, _dir) = App::test_app();
+        let in_dir = |id: u32, dir: &str| SessionInfo {
+            id,
+            profile: "claude".into(),
+            dir: dir.into(),
+            state: SessionState::Working,
+            activity: String::new(),
+            is_agent: true,
+            tag: String::new(),
+            last_active_ms: 0,
+            machine: None,
+        };
+        app.set_sessions(vec![in_dir(1, "/w/a"), in_dir(2, "/w/b")]);
+        app.attach_only = Some(1);
+        app.view = View::Attached(1);
+        assert!(!super::super::attach_only_left(&app));
+
+        handle_key(&mut app, key(KeyCode::F(3))).unwrap();
+        assert!(matches!(app.view, View::Attached(1)), "F3 不换会话");
+        assert_eq!(
+            app.message.text,
+            crate::i18n::msg::switch_sessions_elsewhere(app.lang),
+            "不能是个没反应的死键"
+        );
+
+        handle_key(&mut app, key(KeyCode::F(2))).unwrap();
+        assert!(super::super::attach_only_left(&app), "F2 之后主循环该退出");
+    }
+
+    /// 平常的 dct 永远不因为离开会话而退出；`dct attach` 落到别的会话上也算离开。
+    #[test]
+    fn attach_only_left_only_in_attach_mode() {
+        let (mut app, _dir) = App::test_app();
+        app.view = View::Board;
+        assert!(!super::super::attach_only_left(&app));
+        app.attach_only = Some(1);
+        app.view = View::Attached(2);
+        assert!(super::super::attach_only_left(&app));
     }
 
     /// 同上，但目标会话所在的组正**折叠**着。折叠的组在 `rows` 里一行会话都

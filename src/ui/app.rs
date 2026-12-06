@@ -210,6 +210,10 @@ pub struct App {
     /// 而是光标所在的那个组（见 `current_dir()`）。
     pub start_dir: PathBuf,
     pub quit: bool,
+    /// `dct attach <会话号>`：这个界面只为这一个会话开（VS Code 底部终端里一个
+    /// 标签一个会话）。离开它——F2、会话没了、守护进程换了——就退出，不回看板；
+    /// F3 也不跳到别的会话（那会让标签和会话对不上）。`None` = 平常的 dct。
+    pub attach_only: Option<u32>,
     /// 贴在会话里时，出错解释算出来之后缓存在这（会话 id, 解释文字）。
     ///
     /// **不是为了省一次网络请求，是为了别把 `app.message` 焊死。** 附加
@@ -344,6 +348,7 @@ impl App {
             socket,
             start_dir: default_dir,
             quit: false,
+            attach_only: None,
             explained_failure: None,
             copy_mode: false,
             remote: RemoteBoard::default(),

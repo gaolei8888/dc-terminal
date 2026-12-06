@@ -48,38 +48,23 @@ class FakeConn {
 }
 
 describe("ConnectionManager.rebuild", () => {
-  it("closes panels first, swaps board and panels to new conns, disposes old ones last", () => {
+  it("swaps the board to a new connection first, then closes the old one", () => {
     const log: string[] = [];
     let n = 0;
     const created: FakeConn[] = [];
-    const disposeWatch = vi.fn((c: FakeConn) => log.push(`unwatch ${c.name}`));
     const mgr = new ConnectionManager<FakeConn>({
       create: () => {
         const c = new FakeConn(`c${++n}`, log);
         created.push(c);
         return c;
       },
-      panels: {
-        closeAll: () => (log.push("closeAll"), 0),
-        useConnection: (c) => void log.push(`panels use ${c.name}`),
-        watchRestarts: (c) => (log.push(`watch ${c.name}`), { dispose: () => disposeWatch(c) }),
-      },
     });
     mgr.attach({ setConnection: (c) => void log.push(`board use ${c.name}`) });
     log.length = 0;
     mgr.rebuild();
-    expect(log).toEqual([
-      "closeAll",
-      "unwatch c1",
-      "board use c3",
-      "panels use c4",
-      "watch c3",
-      "close c1",
-      "close c2",
-    ]);
-    expect(mgr.board).toBe(created[2]);
-    expect(created[0]!.closed && created[1]!.closed).toBe(true);
-    expect(created[2]!.closed || created[3]!.closed).toBe(false);
+    expect(log).toEqual(["board use c2", "close c1"]);
+    expect(mgr.board).toBe(created[1]);
+    expect(created[1]!.closed).toBe(false);
   });
 });
 
