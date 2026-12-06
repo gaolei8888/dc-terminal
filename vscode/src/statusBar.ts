@@ -4,8 +4,11 @@ import { t } from "./i18n";
 import type { SessionInfo } from "./protocol";
 import { askingSessions } from "./scope";
 
-/** 打开右侧的 dct 看板（容器 id 是 `dct`，见 package.json 的 viewsContainers）。 */
-export const SHOW_BOARD_COMMAND = "workbench.view.extension.dct";
+/**
+ * 打开 dct 看板：VS Code 给每个视图自动注册的 `<视图 id>.focus`，它会先把所在的侧栏打开。
+ * ⛔ 不是 `workbench.view.extension.dct`——那是容器的 id，放在右侧边栏时没有同名命令，点了没反应。
+ */
+export const SHOW_BOARD_COMMAND = "dct.board.focus";
 
 /**
  * 状态栏左下角常驻的 dct 入口。右侧边栏没有那一竖排图标，侧栏关着时这里是唯一点得到的地方。

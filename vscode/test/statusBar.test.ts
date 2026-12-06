@@ -35,7 +35,7 @@ describe("AskingStatusBar", () => {
     const exec = vi.spyOn(vscode.commands, "executeCommand");
     bar.update([s(1)], 7);
     await bar.open();
-    expect(exec).toHaveBeenCalledWith("workbench.view.extension.dct");
+    expect(exec).toHaveBeenCalledWith("dct.board.focus");
   });
 
   it("opens the only asking session directly, with the instance it came from", async () => {
