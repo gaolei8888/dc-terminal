@@ -1,7 +1,7 @@
 {
   "name": "dct",
   "displayName": "dct",
-  "description": "dct sessions board and session panels inside VS Code",
+  "description": "dct sessions board in VS Code; sessions open in terminal tabs (dct attach)",
   "version": "0.0.1",
   "publisher": "dataclue",
   "license": "MIT",
@@ -53,19 +53,6 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "Path to the `dct` executable. Empty: try `~/.local/bin/dct`, `~/.cargo/bin/dct`, then `PATH`."
-        },
-        "dct.openPathOn": {
-          "type": "string",
-          "enum": [
-            "cmdClick",
-            "click"
-          ],
-          "enumDescriptions": [
-            "Cmd+click (macOS) or Ctrl+click (elsewhere) opens a file path in a session page, like the integrated terminal. A plain click only selects. / 按住 Cmd（macOS）或 Ctrl（其他系统）点击才打开会话页里的文件路径，同集成终端；普通点击只做选择。",
-            "A plain click opens a file path. / 普通点击就打开文件路径。"
-          ],
-          "default": "cmdClick",
-          "markdownDescription": "How to open a file path shown in a dct session page. `cmdClick`: hold Cmd (macOS) or Ctrl (elsewhere) and click, like the integrated terminal; a plain click only selects text. `click`: a plain click opens it. / 点会话页里的文件路径时怎么打开。`cmdClick`：按住 Cmd（macOS）或 Ctrl（其他系统）再点，同集成终端，普通点击只选文字；`click`：普通点击就打开。"
         },
         "dct.boardScope": {
           "type": "string",
@@ -267,7 +254,57 @@
           "when": "false"
         }
       ]
-    }
+    },
+    "keybindings": [
+      {
+        "key": "f2",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001bOQ"
+        },
+        "when": "terminalFocus && dct.sessionTerminalActive"
+      },
+      {
+        "key": "f3",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001bOR"
+        },
+        "when": "terminalFocus && dct.sessionTerminalActive"
+      },
+      {
+        "key": "f4",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001bOS"
+        },
+        "when": "terminalFocus && dct.sessionTerminalActive"
+      },
+      {
+        "key": "f5",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b[15~"
+        },
+        "when": "terminalFocus && dct.sessionTerminalActive"
+      },
+      {
+        "key": "f6",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b[17~"
+        },
+        "when": "terminalFocus && dct.sessionTerminalActive"
+      },
+      {
+        "key": "f8",
+        "command": "workbench.action.terminal.sendSequence",
+        "args": {
+          "text": "\u001b[19~"
+        },
+        "when": "terminalFocus && dct.sessionTerminalActive"
+      }
+    ]
   },
   "scripts": {
     "build": "node esbuild.mjs",
@@ -275,15 +312,10 @@
     "typecheck": "tsc --noEmit",
     "package": "node scripts/package.mjs"
   },
-  "dependencies": {
-    "@xterm/addon-fit": "0.10.0",
-    "@xterm/xterm": "5.5.0"
-  },
   "devDependencies": {
     "@types/node": "22.20.7",
     "@types/vscode": "1.95.0",
     "@vscode/vsce": "4.1.1",
-    "@xterm/headless": "5.5.0",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vitest": "5.1.2"

@@ -1,4 +1,8 @@
+import { rmSync } from "node:fs";
 import { build } from "esbuild";
+
+// 先清空：删掉的入口（比如旧的 webview）留下的文件不能被打进 .vsix。
+rmSync("dist", { recursive: true, force: true });
 
 await Promise.all([
   build({
@@ -9,16 +13,6 @@ await Promise.all([
     format: "cjs",
     target: "node20",
     external: ["vscode"],
-    sourcemap: true,
-  }),
-  build({
-    entryPoints: ["src/webview/main.ts"],
-    // main.ts 引入了 xterm.css：esbuild 把它打成同名的 dist/webview.css。
-    outfile: "dist/webview.js",
-    bundle: true,
-    platform: "browser",
-    format: "iife",
-    target: "es2022",
     sourcemap: true,
   }),
 ]);

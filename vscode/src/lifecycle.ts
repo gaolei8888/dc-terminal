@@ -50,24 +50,17 @@ export interface ManagedConn {
 export interface ConnectionDeps<C extends ManagedConn> {
   create(): C;
   board: { setConnection(c: C): void };
-  panels: {
-    closeAll(): number;
-    useConnection(c: C): void;
-    watchRestarts(c: C): { dispose(): void };
-  };
 }
 
 /**
- * 看板一条、会话页共用一条。`rebuild()`：先同步关掉所有会话页，再换上新连接，最后才关旧连接。
+ * 看板的那条连接（会话开在终端里跑 `dct attach`，自己连守护进程）。
+ * `rebuild()`：先换上新连接，再关旧的。
  */
 export class ConnectionManager<C extends ManagedConn> {
   private boardConn: C;
-  private panelConn: C;
-  private restarts: { dispose(): void } | undefined;
 
   constructor(private readonly deps: Omit<ConnectionDeps<C>, "board"> & { board?: ConnectionDeps<C>["board"] }) {
     this.boardConn = deps.create();
-    this.panelConn = deps.create();
   }
 
   /** 看板：构造前的那条连接。 */
@@ -75,31 +68,20 @@ export class ConnectionManager<C extends ManagedConn> {
     return this.boardConn;
   }
 
-  /** 看板建好后绑上来（`rebuild` 用）。同时挂上会话页的连接和重启监听。 */
+  /** 看板建好后绑上来（`rebuild` 用）。 */
   attach(board: ConnectionDeps<C>["board"]): void {
     this.deps.board = board;
-    this.deps.panels.useConnection(this.panelConn);
-    this.restarts = this.deps.panels.watchRestarts(this.boardConn);
   }
 
   rebuild(): void {
-    this.deps.panels.closeAll();
-    const oldBoard = this.boardConn;
-    const oldPanel = this.panelConn;
-    this.restarts?.dispose();
+    const old = this.boardConn;
     this.boardConn = this.deps.create();
-    this.panelConn = this.deps.create();
     this.deps.board?.setConnection(this.boardConn);
-    this.deps.panels.useConnection(this.panelConn);
-    this.restarts = this.deps.panels.watchRestarts(this.boardConn);
-    oldBoard.close();
-    oldPanel.close();
+    old.close();
   }
 
   dispose(): void {
-    this.restarts?.dispose();
     this.boardConn.close();
-    this.panelConn.close();
   }
 }
 
