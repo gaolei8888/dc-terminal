@@ -223,6 +223,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         //   那件事**没办成。回车这一支就是这样：`session::send_input` 已经
         //   把回车写进 pty 了，报回来的是「这一轮快照没拍上」这个告警
         //   （约定见那边的注释）。原样报码显示，别翻译成「没送到」——它送到了。
+        super::reclaim_size_on_input(app, id);
         match app
             .client()
             .and_then(|c| c.call(Request::Input { id, text }))
@@ -262,6 +263,7 @@ fn paste_image(app: &mut App, id: u32) {
     }
     match crate::clipboard::image_to_file() {
         Ok(Pasted::Image(path)) => {
+            super::reclaim_size_on_input(app, id);
             let text = path_as_input(&path);
             // 失败的处理跟下面手打字符那条完全一样，理由也一样：静默吞掉
             // 的话，用户分不清是「dct 没读到图」还是「发出去了但 agent 卡着」。
@@ -1130,6 +1132,36 @@ mod tests {
             "当前项目必须跟着人走到 b——否则 F2 回看板时屏幕和状态各说各话"
         );
         assert_eq!(app.selected_session().map(|s| s.id), Some(2));
+    }
+
+    /// 同一个会话开在两处：另一边把尺寸改了（快照行数跟我们报的不一样），这边一打字
+    /// 就把 `sent_size` 清掉，下一帧重新报——谁在打字按谁的尺寸。行数对得上就不动，
+    /// 免得每个键都发一次 `Resize`（那会让 agent 每个键重排一次）。
+    #[test]
+    fn typing_reclaims_the_size_only_when_someone_else_changed_it() {
+        let (mut app, _dir) = App::test_app();
+        app.view = View::Attached(1);
+        app.sent_size = Some((1, 3, 80));
+        app.screen = vec![Vec::new(); 3];
+        handle_key(&mut app, key(KeyCode::Char('a'))).unwrap();
+        assert_eq!(app.sent_size, Some((1, 3, 80)), "行数对得上：不重报");
+
+        app.screen = vec![Vec::new(); 2];
+        handle_key(&mut app, key(KeyCode::Char('b'))).unwrap();
+        assert_eq!(app.sent_size, None, "别人改小了：下一帧重报");
+    }
+
+    /// 还没拿到过一帧（`screen` 空）或 `sent_size` 记的是别的会话：不动。
+    #[test]
+    fn reclaim_ignores_an_empty_screen_and_other_sessions() {
+        let (mut app, _dir) = App::test_app();
+        app.sent_size = Some((1, 3, 80));
+        app.screen = Vec::new();
+        super::super::reclaim_size_on_input(&mut app, 1);
+        assert_eq!(app.sent_size, Some((1, 3, 80)));
+        app.screen = vec![Vec::new(); 2];
+        super::super::reclaim_size_on_input(&mut app, 2);
+        assert_eq!(app.sent_size, Some((1, 3, 80)));
     }
 
     /// `dct attach`：一个终端标签一个会话。F3 不跳（标签和会话会对不上），给一句话；
