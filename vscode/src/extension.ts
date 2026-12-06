@@ -7,11 +7,16 @@ import { newSession, openDiffFile, runAction, type CommandEnv } from "./commands
 import { DaemonConnection, defaultSocketPath } from "./daemon";
 import { t } from "./i18n";
 import { ConnectionManager, Lifecycle, modalConfirm, probeFresh, readDctSetting, resolveDctPath, terminalLauncher } from "./lifecycle";
+import { sendMessage } from "./message";
 import { SessionPanel } from "./sessionPanel";
+import { TOOL_IDS, runTool } from "./tools";
+import { approveDraft, registerDcvProvider } from "./dcvApprove";
 
 const COMMAND_IDS = [
   "dct.refresh", "dct.open", "dct.newSession", "dct.stop", "dct.kill", "dct.undo", "dct.diff",
-  "dct.openDiffFile", "dct.startDaemon", "dct.restartDaemon", "dct.openSettings",
+  "dct.openDiffFile", "dct.startDaemon", "dct.restartDaemon", "dct.openSettings", "dct.message",
+  ...TOOL_IDS.map((id) => `dct.tool.${id}`),
+  "dct.tool.dcvApprove",
 ];
 
 /** Windows：只显示一行说明，不建任何连接。 */
@@ -105,6 +110,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("dct.undo", (arg: unknown) => runAction(env, "Undo", arg)),
     vscode.commands.registerCommand("dct.diff", (arg: unknown) => runAction(env, "Diff", arg)),
     vscode.commands.registerCommand("dct.openDiffFile", (arg: unknown) => openDiffFile(arg)),
+    // 留言：MeshPeers / MeshSend 走一次性的新连接（会打网络），不占看板那条。
+    vscode.commands.registerCommand("dct.message", (arg: unknown) => sendMessage({ board, createConnection: create }, arg)),
+    // dco / dcv / dct 命令：每条在新开的集成终端里跑。
+    ...TOOL_IDS.map((id) => vscode.commands.registerCommand(`dct.tool.${id}`, () => runTool(id))),
+    // 批准 dcv 草稿：先在只读标签里看正文，确认后带 --sha 跑。
+    registerDcvProvider(),
+    vscode.commands.registerCommand("dct.tool.dcvApprove", () => approveDraft()),
     {
       dispose: () => {
         lifecycle.dispose();

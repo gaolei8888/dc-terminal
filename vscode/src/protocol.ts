@@ -84,8 +84,47 @@ export interface ProfileEntry {
 /** `ErrorCode` 有几十个变体，插件只当不透明值展示/判断。 */
 export type ErrorCode = string | { [variant: string]: unknown };
 
+/** `dct peers` 里一台电脑上的一个会话（`src/proto.rs` `SessionBrief`）。没有会话号。 */
+export interface SessionBrief {
+  name: string;
+  /** 给人看的状态：忙 / 闲 / 等你回答 / 已停止 / 出错了 / 不清楚。 */
+  state: string;
+  dir: string;
+}
+
+/** `src/proto.rs` `PeerView`。名单里这台电脑自己也在。 */
+export interface PeerView {
+  name: string;
+  online: boolean;
+  os: string;
+  sessions: SessionBrief[];
+  tentacles: string[];
+}
+
+/** 一条留言的下场（`src/proto.rs` `SendOutcome`）。 */
+export type SendOutcome =
+  | "Delivered"
+  | "Queued"
+  | "Offline"
+  | "NoSuchMachine"
+  | { NoSuchSession: string[] }
+  | "SessionStopped"
+  | "Refused"
+  | "NoAnswer";
+
+/** `src/proto.rs` `MeshView`，只列插件用到的字段。 */
+export interface MeshView {
+  logged_in: boolean;
+  name: string;
+  in_group: boolean;
+  [extra: string]: unknown;
+}
+
 export type Request =
   | "Hello"
+  | "MeshStatus"
+  | "MeshPeers"
+  | { MeshSend: { to: string; text: string; from_session: number | null } }
   | "List"
   | "Instance"
   | "Projects"
@@ -111,6 +150,9 @@ export type Response =
   | { Diff: FileStat[] }
   | { Projects: { recent: string[]; pinned: string[] } }
   | { Profiles: { entries: ProfileEntry[]; warnings: unknown[] } }
+  | { Mesh: MeshView }
+  | { MeshPeers: PeerView[] }
+  | { MeshSent: SendOutcome }
   | "Ok"
   | { Error: ErrorCode };
 
