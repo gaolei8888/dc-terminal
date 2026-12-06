@@ -13,6 +13,11 @@ export const window = {
     return p;
   },
 };
+// 进度提示：直接跑任务（测试里不显示）。
+export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 } as const;
+(window as Record<string, unknown>).withProgress = <R>(_opts: unknown, task: (p: { report(v: unknown): void }) => Thenable<R>): Thenable<R> =>
+  task({ report: () => undefined });
+
 export const commands = {
   executeCommand: (..._args: unknown[]): Thenable<unknown> => Promise.resolve(undefined),
 };

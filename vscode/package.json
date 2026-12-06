@@ -117,6 +117,11 @@
       {
         "command": "dct.openDiffFile",
         "title": "dct: Open Changed File"
+      },
+      {
+        "command": "dct.message",
+        "title": "dct: Message a Session",
+        "icon": "$(mail)"
       }
     ],
     "menus": {
@@ -157,6 +162,11 @@
           "command": "dct.kill",
           "when": "view == dct.board && viewItem =~ /^session\\./",
           "group": "9_danger@1"
+        },
+        {
+          "command": "dct.message",
+          "when": "view == dct.board && viewItem =~ /^session\\./",
+          "group": "2_message@1"
         }
       ],
       "commandPalette": [
