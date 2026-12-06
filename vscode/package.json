@@ -174,7 +174,11 @@
       },
       {
         "command": "dct.openAsking",
-        "title": "dct: Open a Session Waiting for You"
+        "title": "dct: Open a Session Waiting for You (or the List)"
+      },
+      {
+        "command": "dct.showBoard",
+        "title": "dct: Show Session List"
       }
     ],
     "menus": {

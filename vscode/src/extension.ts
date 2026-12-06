@@ -11,7 +11,7 @@ import { sendMessage } from "./message";
 import { TOOL_IDS, runTool } from "./tools";
 import { approveDraft, registerDcvProvider } from "./dcvApprove";
 import { readScope, type BoardScope } from "./scope";
-import { AskingStatusBar } from "./statusBar";
+import { AskingStatusBar, SHOW_BOARD_COMMAND } from "./statusBar";
 import { SessionTerminals } from "./sessionTerminal";
 
 const COMMAND_IDS = [
@@ -19,7 +19,7 @@ const COMMAND_IDS = [
   "dct.openDiffFile", "dct.startDaemon", "dct.restartDaemon", "dct.openSettings", "dct.message",
   ...TOOL_IDS.map((id) => `dct.tool.${id}`),
   "dct.tool.dcvApprove",
-  "dct.showAllProjects", "dct.showCurrentProject", "dct.openAsking",
+  "dct.showAllProjects", "dct.showCurrentProject", "dct.openAsking", "dct.showBoard",
 ];
 
 function currentScope(): BoardScope {
@@ -134,6 +134,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("dct.showAllProjects", () => setScope("all")),
     vscode.commands.registerCommand("dct.showCurrentProject", () => setScope("project")),
     vscode.commands.registerCommand("dct.openAsking", () => statusBar.open()),
+    vscode.commands.registerCommand("dct.showBoard", () => vscode.commands.executeCommand(SHOW_BOARD_COMMAND)),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration("dct.boardScope")) return;
       syncScopeContext();

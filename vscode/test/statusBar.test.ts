@@ -17,15 +17,25 @@ describe("AskingStatusBar", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("is hidden until a session is asking, and hides again after", () => {
+  it("always shows: dct by default, the count while someone is asking", () => {
+    expect(item.visible).toBe(true);
+    expect(item.text).toBe("$(terminal) dct");
     bar.update([s(1)], 7);
-    expect(item.visible).toBe(false);
+    expect(item.text).toBe("$(terminal) dct");
     bar.update([s(1, { state: "Asking" }), s(2, { state: "Asking", tag: "fix" })], 7);
     expect(item.visible).toBe(true);
     expect(item.text).toContain("2");
     expect(item.tooltip).toContain("fix");
     bar.update([], null);
-    expect(item.visible).toBe(false);
+    expect(item.visible).toBe(true);
+    expect(item.text).toBe("$(terminal) dct");
+  });
+
+  it("opens the board when nobody is asking", async () => {
+    const exec = vi.spyOn(vscode.commands, "executeCommand");
+    bar.update([s(1)], 7);
+    await bar.open();
+    expect(exec).toHaveBeenCalledWith("workbench.view.extension.dct");
   });
 
   it("opens the only asking session directly, with the instance it came from", async () => {

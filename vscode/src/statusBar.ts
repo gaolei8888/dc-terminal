@@ -4,8 +4,12 @@ import { t } from "./i18n";
 import type { SessionInfo } from "./protocol";
 import { askingSessions } from "./scope";
 
+/** 打开右侧的 dct 看板（容器 id 是 `dct`，见 package.json 的 viewsContainers）。 */
+export const SHOW_BOARD_COMMAND = "workbench.view.extension.dct";
+
 /**
- * 状态栏左下角「? 2 个在等你」：有会话在等你回答时才出现，点它打开那个会话
+ * 状态栏左下角常驻的 dct 入口。右侧边栏没有那一竖排图标，侧栏关着时这里是唯一点得到的地方。
+ * 平时写「dct」，点它打开看板；有会话在等你回答时变成「? 2 个在等你」，点它打开那个会话
  * （不止一个就先让你挑）。数据由看板每次 `List` 之后喂进来，自己不连守护进程。
  */
 export class AskingStatusBar {
@@ -17,6 +21,7 @@ export class AskingStatusBar {
     this.item = vscode.window.createStatusBarItem("dct.asking", vscode.StatusBarAlignment.Left, 100);
     this.item.name = "dct";
     this.item.command = "dct.openAsking";
+    this.update([], null);
   }
 
   /** 看板拿到新列表（或清空）时调。 */
@@ -24,19 +29,23 @@ export class AskingStatusBar {
     this.asking = askingSessions(list);
     this.instance = instance;
     if (this.asking.length === 0) {
-      this.item.hide();
-      return;
+      this.item.text = "$(terminal) dct";
+      this.item.tooltip = t("showBoard");
+    } else {
+      this.item.text = `$(question) ${t("askingCount", String(this.asking.length))}`;
+      this.item.tooltip = this.asking.map((s) => t("asking", sessionLabel(s))).join("\n");
     }
-    this.item.text = `$(question) ${t("askingCount", String(this.asking.length))}`;
-    this.item.tooltip = this.asking.map((s) => t("asking", sessionLabel(s))).join("\n");
     this.item.show();
   }
 
-  /** `dct.openAsking`：一个就直接开，多个先挑。 */
+  /** `dct.openAsking`：没人在等就打开看板；一个就直接开，多个先挑。 */
   async open(): Promise<void> {
     const instance = this.instance;
     const list = [...this.asking];
-    if (list.length === 0) return;
+    if (list.length === 0) {
+      await vscode.commands.executeCommand(SHOW_BOARD_COMMAND);
+      return;
+    }
     let pick: SessionInfo | undefined = list[0];
     if (list.length > 1) {
       const items = list.map((s) => ({ label: sessionLabel(s), description: s.dir, session: s }));
