@@ -34,6 +34,38 @@ code --install-extension dct-0.2.24.vsix
   相对路径按该会话的项目目录算。
 - **回车**：跟 TUI 一样，回车会让守护进程拍「撤销」检查点并把状态翻成「干活中」。
 
+## 留言
+
+- 命令面板「dct: Message a Session」，或看板上右键一个会话 →「dct: Message a Session」（目标直接定好）。
+- 目标：本机会话写成 `电脑名/#编号`；组里别的电脑上的会话只能写成 `电脑名/会话名`（`dct peers` 不给会话号）。
+  名字重了，dct 会列出候选让你再选一次，按 `#编号` 重发。
+- 本机目标发之前会核对 dct 有没有重启过：重启过就不发，提示你重新选（会话号可能已经换人）。
+- 要先在终端里跑过一次 `dct login`；没登录时插件直接这样提示你，不往下问。
+- 送到 / 排上队 / 不在线 / 没找到……都显示成一句话。
+
+## dco / dcv
+
+命令面板里搜 `dco:`、`dcv:`、`dct:`。**每条命令开一个新的终端**（标题就是命令名），不复用：往一个正停在提问上的终端里塞字会答错问题。
+参数在输入框里收，进命令行前按 shell 规则转义；输入框不收换行。中途要确认的，在那个终端里自己答。
+
+| 命令面板 | 跑什么 |
+| --- | --- |
+| dct: Publish to Platform (dct do) | `dct do "<目标>" --platform <平台> --campaign <活动名> [--preview]` |
+| dct: Play Match-3 (dct game play) | `dct game play [--steps N] [--dry-run]` |
+| dco: Status | `dco status` |
+| dco: Demo | `dco demo list / start / stop / delete <编号>` |
+| dcv: Drafts Waiting for You | `dcv drafts` |
+| dcv: Search Memory | `dcv search <词>` |
+| dcv: Show Entry | `dcv show <库:名字>` |
+| dcv: Status | `dcv status` |
+| dcv: Approve Draft | 见下 |
+
+**批准草稿**：从 `dcv drafts` 的列表里选一条（认不出就手填 `库:名字`）→ 插件跑 `dcv show <库:名字> --json`，正文在一个只读标签里打开 →
+点「批准这一版」→ 新终端里跑 `dcv approve <库:名字> --sha <这一版的哈希>`（引用了工作流的再加 `--workflow-sha`）。
+中途草稿被改过，dcv 会拒绝，所以批的一定是你刚看到的那一版。`dcv approve` 自己要问的，在那个终端里答。
+
+`dco` / `dcv` 依次在 `~/.local/bin`、`~/.cargo/bin`、`PATH` 里找；找不到就提示「没找到 dco，先装」，什么都不跑。
+
 ## 键怎么分
 
 终端里 agent 要用大量 Ctrl 组合键，所以：
@@ -61,12 +93,11 @@ code --install-extension dct-0.2.24.vsix
 
 `dct.openPathOn`：`cmdClick`（默认）或 `click`，决定点会话页里的路径要不要按 Cmd/Ctrl。改了立即对已打开的会话页生效。
 
-## 第一步不做什么（第二步再说）
+## 还没做的
 
 - 组里**别的电脑的会话**（终端版的 Router 要在插件里重做一遍）。
 - **Windows**（守护进程用带路径的 AF_UNIX socket，Node 的 `net` 在 Windows 上连不了）；Windows 上侧栏只显示一行说明。
 - 设置页、配对、手机、直播、Telegram。
-- dco、dcv、留言。
 - Remote-SSH / WSL / 开发容器：插件是 `ui` 类型，只管本机。
 
 ## 已知局限
@@ -107,3 +138,8 @@ code --install-extension dct-0.2.24.vsix
 18. **会话结束**：`dct stop <id>` 或让 agent 退出 → 标签里出现「会话已结束」条，没有报错框，打字没反应。
 19. **重启守护进程**：开着标签时跑 `dct restart` → 所有标签立刻关闭，出现提示，看板刷新，之前打的字不会落进新守护进程的任何会话。
 20. **旧行**：看板右键菜单开着时 `dct restart`，等 1 秒再点「停止」→ 出现「守护进程重启过」提示，什么都没发。
+21. **本机留言**：命令面板「dct: Message a Session」→ 选本机一个会话 → 写一句 → 提示「已送到 …/#编号」，那个会话里出现这句话。
+22. **组里留言**（有第二台在线时）：目标列表里有那台电脑的会话；重名时出现候选，选一个后送到。
+23. **dct do 试跑**：「dct: Publish to Platform」→ 选「只试跑」→ 新终端标题「dct do」，命令行末尾带 `--preview`；目标里带单引号也原样到 dct。
+24. **批准草稿**：「dcv: Approve Draft」→ 选一条 → 正文在只读标签里打开 → 点「批准这一版」→ 新终端里的命令带 `--sha sha256:…`。
+25. **找不到 dco**：把 `~/.local/bin/dco` 暂时改名 → 「dco: Status」→ 提示「没找到 dco，先装」，没有开终端。
