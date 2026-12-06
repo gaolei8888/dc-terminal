@@ -516,6 +516,7 @@ pub fn run(
     lang: crate::i18n::Lang,
     socket: PathBuf,
     view_mode: ViewMode,
+    attach: Option<u32>,
 ) -> Result<()> {
     // 必须在 enable_raw_mode 之前装：装早了无害（还没进 raw mode 时
     // restore_terminal() 没有副作用，多发一次 LeaveAlternateScreen 也无害），
@@ -577,6 +578,11 @@ pub fn run(
     {
         app.bar = t;
     }
+    // `dct attach <会话号>`：直接贴进那个会话，看板一眼都不画。
+    if let Some(id) = attach {
+        app.attach_only = Some(id);
+        enter_session(&mut app, id);
+    }
     // 鼠标捕获只在会话里开：看板不需要滚，而开着捕获会让终端原生的选中
     // 复制失效——把这个代价限制在真正需要它的地方。见下面 `term.draw`
     // 之前那段每帧检查一次的逻辑，以及它为什么不挂在某一个「进入会话」的
@@ -597,6 +603,11 @@ pub fn run(
         // 先回看板。这之前那一次请求已经被 `Client` 拦下、没有发出去。
         if app.client.as_mut().is_some_and(|c| c.take_new_daemon()) {
             back_to_board_after_restart(&mut app);
+        }
+        // 只为一个会话开的界面：已经不在那个会话里了（F2、守护进程换了、任何一条
+        // 回看板的路）就退出。放在循环顶上、画之前：看板一帧都不该闪出来。
+        if attach_only_left(&app) {
+            break;
         }
         // 收后台验证的结果，必须在 term.draw 之前——通过了要直接把视图
         // 切成新开的会话，不然用户看见的这一帧还是「正在验证…」，多闪一下。
@@ -2071,6 +2082,14 @@ pub(crate) fn toggle_view_mode(app: &mut App) {
 /// 「7 号」要是已经换成了另一个项目里的另一个 agent，接着打的字和回车就会
 /// 落到那里去——所以不管停在哪一屏，都回看板重新拉一遍名单，让用户自己再
 /// 点进去。
+/// `dct attach` 开的界面是不是已经离开了它那个会话。平常的 dct 永远是 false。
+pub(crate) fn attach_only_left(app: &App) -> bool {
+    match app.attach_only {
+        Some(id) => !matches!(app.view, View::Attached(v) if v == id),
+        None => false,
+    }
+}
+
 fn back_to_board_after_restart(app: &mut App) {
     app.view = home_view(app);
     app.need_sessions = true;
@@ -3146,7 +3165,12 @@ fn draw(f: &mut Frame, app: &mut App) {
     // 整句都加粗，不像右段那样只粗键名：左段就这么几个字，而且它是逃生口，
     // 整块有点重量正好把它和右段那排普通动作分开。
     f.render_widget(
-        Paragraph::new(escape_hint(&app.view, app.lang))
+        Paragraph::new(if app.attach_only.is_some() {
+            // `dct attach`：F2 关掉的是这个终端标签，没有看板可回。
+            crate::i18n::msg::close_f2(app.lang)
+        } else {
+            escape_hint(&app.view, app.lang)
+        })
             .style(Style::default().add_modifier(Modifier::BOLD)),
         bar[0],
     );
