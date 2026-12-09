@@ -420,6 +420,16 @@ export class Classroom {
     if (w.disabled) throw fail(403, '此链接已停用，请联系老师');
     if (sub === '') { res.writeHead(302, {Location: prefix + '/' + u.search}); return res.end(); }
     if (sub === '/login' && req.method === 'POST') { this.rate(req, w.id); const data = await body(req); if (typeof data.token !== 'string' || data.token.length !== 64 || !equal(data.token, w.token)) throw fail(401, '链接已失效，请向老师获取新链接'); this.login(res, 'student', w); return json(res, 200, {ok: true}); }
+    // 平板开通：拿 classroom 经 /integration/device-tickets 换来的一次性票据，直接得到 180 天设备会话。
+    if (sub === '/_device/claim' && req.method === 'POST') {
+      this.rate(req, 'claim:' + w.id);
+      const data = await body(req); if (data.client !== 'dc-android') throw fail(400, '请求无效');
+      const t = await this.sso.claimDevice(data.ticket, w);
+      const token = secret(), session = {key: digest(token), role: 'student', student: w.id, generation: w.generation, external: t.external, device: true, deviceId: t.deviceId, deviceLabel: t.deviceLabel, expires: Date.now() + DEVICE_DAYS * 86400000};
+      this.sessions.set(session.key, session); this.persistedAt.set(session.key, Date.now()); this.persistSessions();
+      this.deviceCookie(res, w, token);
+      return json(res, 200, {ok: true, expiresAt: session.expires});
+    }
     if (sub === '/_device/session' && req.method === 'POST') {
       this.rate(req, 'device:' + w.id);
       const current = this.authenticate(req, 'student', w); if (!current) throw fail(401, '请重新登录');
