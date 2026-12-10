@@ -64,9 +64,36 @@ pub fn run(socket: &Path) -> Result<()> {
     let mgr = SessionManager::new();
     // 生死簿只在真正的守护进程里落盘。单元测试自己 `new()` 一个 manager，
     // 拿到的是不记账的那种——绝不能去写用户真实的 `~/.dct/sessions.log`。
-    mgr.journal
-        .set_path(crate::proto::journal_path_for_socket(socket));
+    let journal_path = crate::proto::journal_path_for_socket(socket);
+    mgr.journal.set_path(journal_path.clone());
+    log_panics(journal_path);
     run_with_manager(socket, Arc::new(mgr))
+}
+
+/// 让每一次 panic 都在 sessions.log 里留一行，再交给原来的 hook。
+///
+/// 只在 `run()` 里装：测试走 `run_with_manager`，不能去写用户真实的日志。
+/// 被 `catch_unwind` 接住的 panic 也会经过这里（hook 先于 unwind 执行）——
+/// 这正是要的：被兜住了不等于不用查，见 `pty::feed`。
+fn log_panics(journal_path: std::path::PathBuf) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let journal = crate::journal::Journal::new();
+        journal.set_path(journal_path.clone());
+        let thread = std::thread::current();
+        let at = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "?".into());
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("?");
+        journal.panicked(thread.name().unwrap_or("unnamed"), &at, message);
+        previous(info);
+    }));
 }
 
 /// 供测试注入自定义 `SessionManager`（比如预先 `register_profile` 一个专供测试用的慢

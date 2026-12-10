@@ -129,6 +129,20 @@ impl Journal {
         self.write(&format!("mesh  {event}"));
     }
 
+    /// 守护进程里某条线程 panic 了。守护进程的 stderr 接的是 /dev/null（它跟
+    /// 界面共用终端，见 `client::spawn_daemon`），不记在这里就等于没发生过。
+    /// 2026-12-09 一次 vt100 panic 带走了一个会话的读线程，事后查不到任何
+    /// 痕迹，只能靠模糊测试反推。
+    pub fn panicked(&self, thread: &str, at: &str, message: &str) {
+        // 一行：日志是给人 grep 的，panic 信息里的换行会把它拆碎。
+        let message: String = message
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(300)
+            .collect();
+        self.write(&format!("panic  thread={thread} at={at} msg={message}"));
+    }
+
     fn write(&self, line: &str) {
         let guard = self.path.lock().unwrap_or_else(|e| e.into_inner());
         let Some(path) = guard.as_ref() else {
@@ -225,6 +239,23 @@ mod tests {
             "拿不到 pid 本身就是线索，得写出来：{}",
             lines[1]
         );
+    }
+
+    /// panic 记成一行：信息里的换行不能把日志拆碎，也不能无限长。
+    #[test]
+    fn a_panic_is_one_bounded_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.log");
+        let j = Journal::new();
+        j.set_path(path.clone());
+
+        let long = format!("boom\nsecond line{}", "x".repeat(1000));
+        j.panicked("reader", "vt100/src/screen.rs:870", &long);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("panic  thread=reader at=vt100/src/screen.rs:870 msg=boom second line"));
+        assert!(text.len() < 400, "截到 300 字以内：{}", text.len());
     }
 
     /// 手机来的消息不管去了哪儿都要留痕，而且**绝不带原文**——日志文件是
