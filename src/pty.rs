@@ -2,6 +2,7 @@ use anyhow::Result;
 use portable_pty::{Child, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -227,11 +228,12 @@ impl PtySession {
             let mut buf = [0u8; 8192];
             loop {
                 match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => rp
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .process(&buf[..n]),
+                    Ok(0) => break,
+                    // 被信号打断不是「读完了」：照旧读下去。以前任何 Err 都当
+                    // 结束，而这条线程一停，就再没人把 agent 的输出读走。
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                    Ok(n) => feed(&rp, &buf[..n]),
                 }
             }
             ra.store(false, Ordering::SeqCst);
@@ -260,11 +262,13 @@ impl PtySession {
             pixel_width: 0,
             pixel_height: 0,
         })?;
-        resize_parser(
-            &mut self.parser.lock().unwrap_or_else(|e| e.into_inner()),
-            rows,
-            cols,
-        );
+        let mut parser = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        if std::panic::catch_unwind(AssertUnwindSafe(|| resize_parser(&mut parser, rows, cols)))
+            .is_err()
+        {
+            // 同 `feed`：画面丢了可以等 agent 重画，解析器坏着不行。
+            *parser = vt100::Parser::new(rows, cols, SCROLLBACK_ROWS);
+        }
         Ok(())
     }
 
@@ -398,7 +402,7 @@ impl PtySession {
         // 自行退出被回收；超时后退化为 SIGKILL，这条路径不会再 wait()。
         // 因此这里必须显式 wait 一次，否则子进程会变成僵尸。
         let _ = child.kill();
-        let _ = child.wait();
+        reap(&mut **child, self.master_fd());
         drop(child);
         // **直接子进程死了不等于这个会话死了。** Windows 上我们 spawn 的是
         // `cmd.exe /c ...\claude.CMD`，真正的 agent 是它的孩子，上面那一下
@@ -408,6 +412,16 @@ impl PtySession {
         self.sweep();
         self.alive.store(false, Ordering::SeqCst);
         Ok(())
+    }
+
+    #[cfg(unix)]
+    fn master_fd(&self) -> Option<i32> {
+        self._master.as_raw_fd()
+    }
+
+    #[cfg(not(unix))]
+    fn master_fd(&self) -> Option<i32> {
+        None
     }
 
     /// 把整棵进程树扫掉。Unix 上是空操作（那边靠 pty 的进程组，见
@@ -441,7 +455,7 @@ impl PtySession {
             // 两边都是无害的空操作，下面的 wait 照样把尸体收掉。
             crate::sys::proc::hard_kill(pid);
         }
-        let _ = child.wait();
+        reap(&mut **child, self.master_fd());
         drop(child);
         self.alive.store(false, Ordering::SeqCst);
         Ok(())
@@ -876,6 +890,74 @@ fn color_params(p: &mut Vec<String>, color: vt100::Color, background: bool) {
         vt100::Color::Idx(i @ 8..=15) => p.push((base + 60 + u16::from(i - 8)).to_string()),
         vt100::Color::Idx(i) => p.push(format!("{};5;{i}", base + 8)),
         vt100::Color::Rgb(r, g, b) => p.push(format!("{};2;{r};{g};{b}", base + 8)),
+    }
+}
+
+/// 收尸要等多久。超过就不等了，见 `reap`。
+const REAP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// 杀了之后收尸，**但不无限等**。
+///
+/// 调用方手里攥着会话锁（`SessionManager::kill` 在 `with_session` 里调
+/// `kill_now`），而看板每 150ms 就要走一遍所有会话锁。以前这里是一个
+/// 不带期限的 `wait()`：2026-12-09 杀一个读线程已经死掉的 codex 会话，
+/// codex 退出时关终端要等输出排空，没人读，于是它永远退不完，`wait4`
+/// 永远不回来，整个守护进程跟着卡住，所有会话都连不上。
+///
+/// 所以边等边把还没读走的输出倒掉（反正正在杀）。到期还没退就放手：留一个僵尸，下次 `is_alive` 的
+/// `try_wait` 会把它收掉；一个暂时的僵尸比一个卡死的守护进程好得多。
+fn reap(child: &mut (dyn Child + Send + Sync), master_fd: Option<i32>) {
+    let deadline = std::time::Instant::now() + REAP_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(None) => {}
+            // 退了，或者已经被别处收过（try_wait 报错）：都算收完。
+            Ok(Some(_)) | Err(_) => return,
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        discard_pending_output(master_fd);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// 把终端里积着、还没人读走的输出倒掉。一下都不阻塞。
+///
+/// 用 `tcflush` 而不是自己去 `read`：读线程还活着时，「poll 说有、我再去读」
+/// 之间可能被它抢先读空，那一下 `read` 就会阻塞——正是这里要消灭的东西。
+/// 主从两端共用同一份终端队列，在主端上冲掉 = 在从端上冲掉；2026-12-09
+/// 卡死的那次就是在从端上 `tcflush(TCOFLUSH)` 解开的。两个方向一起冲
+/// （`TCIOFLUSH`）：正在杀的会话，没打进去的键也不要了。
+#[cfg(unix)]
+fn discard_pending_output(master_fd: Option<i32>) {
+    if let Some(fd) = master_fd {
+        // SAFETY: `fd` 是我们自己持有的主端；失败了就是没冲成，照旧按期限放手。
+        unsafe {
+            libc::tcflush(fd, libc::TCIOFLUSH);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn discard_pending_output(_master_fd: Option<i32>) {}
+
+/// 把 agent 的一段输出喂给解析器。**解析器 panic 了也绝不让读线程跟着死。**
+///
+/// vt100 0.16.2 在「改过尺寸 + 宽字符」之后会 panic（最小复现：写「文字」、
+/// `set_size(14, 3)`、再写「xy」，`screen.rs:870` 的 unwrap）。以前这一下会
+/// 带走读线程：没人再读 PTY，agent 卡在往终端写字上，界面冻住、改尺寸也不
+/// 重画；`alive` 又没被置 false，看板上它还是「空闲」。2026-12-09 codex
+/// 会话两次这样冻住。
+///
+/// 所以 panic 之后换一个同尺寸的新解析器，接着读。代价是这一屏的内容和历史
+/// 丢了，agent 下一次重画就回来；比整个会话死掉好得多。panic 本身由守护
+/// 进程的 panic hook 记进 sessions.log（见 `daemon::log_panics`）。
+fn feed(parser: &Mutex<vt100::Parser>, bytes: &[u8]) {
+    let mut p = parser.lock().unwrap_or_else(|e| e.into_inner());
+    if std::panic::catch_unwind(AssertUnwindSafe(|| p.process(bytes))).is_err() {
+        let (rows, cols) = p.screen().size();
+        *p = vt100::Parser::new(rows, cols, SCROLLBACK_ROWS);
     }
 }
 
@@ -1946,5 +2028,88 @@ mod tests {
             &ev(MouseForwardKind::Press(0), 2016, 0),
         )
         .is_none());
+    }
+
+    /// vt100 0.16.2 的最小复现：宽字符、缩到比它窄、再写字 → panic。
+    /// 先确认它真的会 panic（不然下面那个测试什么都没测到）；哪天升级的
+    /// vt100 修好了，这条会红——那时把它和 `feed` 的兜底一起重新看一遍。
+    fn poisoned_parser() -> vt100::Parser {
+        let mut p = vt100::Parser::new(24, 80, SCROLLBACK_ROWS);
+        p.process("文字".as_bytes());
+        p.screen_mut().set_size(14, 3);
+        p
+    }
+
+    #[test]
+    fn vt100_still_panics_on_the_known_sequence() {
+        let mut p = poisoned_parser();
+        let r = std::panic::catch_unwind(AssertUnwindSafe(|| p.process(b"xy")));
+        assert!(r.is_err(), "vt100 不再 panic 了：feed 的兜底可以重新评估");
+    }
+
+    /// 解析器 panic 之后：读线程不跟着死，换一个同尺寸的新解析器接着解析。
+    #[test]
+    fn feed_survives_a_parser_panic_and_keeps_parsing() {
+        let parser = Mutex::new(poisoned_parser());
+        feed(&parser, b"xy");
+        feed(&parser, b"ok");
+        let p = parser.lock().unwrap();
+        assert_eq!(p.screen().size(), (14, 3), "新解析器沿用原来的尺寸");
+        assert!(p.screen().contents().contains("ok"), "panic 之后的输出照样进画面");
+    }
+
+    /// 端到端：真 PTY、真读线程、走 dct 自己的 `resize`（先重排再改尺寸）。
+    /// 这一串是对 `resize_parser` 做模糊测试找出来的最小复现：备用屏 + 宽字符
+    /// + 缩窄 + `ECH`。以前读线程在这里死掉，之后的输出全都没人读。
+    #[test]
+    fn the_reader_keeps_reading_after_a_resize_that_breaks_vt100() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = PtySession::spawn(
+            &crate::sys::testing::sh_c(
+                "printf '\\033[?1049h文字'; sleep 1; printf '\\033[3X'; sleep 1; printf 'ok'; sleep 30",
+            ),
+            &Default::default(),
+            dir.path(),
+            24,
+            80,
+        )
+        .unwrap();
+        assert!(wait_for(&p, "文字"));
+        p.resize(26, 3).unwrap();
+        assert!(wait_for(&p, "ok"), "读线程还在读：screen = {:?}", p.screen_text());
+        assert!(p.is_alive());
+    }
+
+    /// 杀一个「退出时关终端要等输出排空、而没人读」的子进程，不能把调用方
+    /// 永远卡在收尸上。2026-12-09 守护进程整个卡死就是这一下。
+    #[test]
+    #[cfg(unix)]
+    fn reap_does_not_hang_on_a_child_whose_output_nobody_reads() {
+        let pty = NativePtySystem::default()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.args(["-c", "head -c 1000000 /dev/zero; sleep 30"]);
+        let mut child = pty.slave.spawn_command(cmd).unwrap();
+        drop(pty.slave);
+        // 故意不读：让它把终端写满、卡在 write 上。
+        sleep(Duration::from_millis(500));
+        crate::sys::proc::hard_kill(child.process_id().unwrap());
+        let started = Instant::now();
+        reap(&mut *child, pty.master.as_raw_fd());
+        assert!(
+            started.elapsed() < REAP_WAIT + Duration::from_secs(1),
+            "收尸超时了：{:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
+            "冲掉积压的输出之后它应该已经退完、被收走了"
+        );
     }
 }
