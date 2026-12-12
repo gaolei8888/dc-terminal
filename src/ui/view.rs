@@ -1329,6 +1329,22 @@ pub(crate) fn flatten(groups: &[ProjectGroup]) -> Vec<Row> {
 }
 
 /// 第 `gi` 个组的「头」在第几行（组头或合成的那一行）。
+/// 数字键 `1`…`9` 各指向哪个组：最近用过的九个项目，最近的是 `1`。
+///
+/// 「最近」= 组里会话 `last_active_ms` 的最大值；没有会话或旧守护进程报 0 的组
+/// 排在最后。一样新的按组在看板上的先后排（稳定排序），所以全是 0 时退回
+/// 原来「前九个组」的老样子。
+///
+/// 看板印号码和按键找组**都只问这一个函数**——印的跟按的要是两份算法，
+/// 迟早会印 `3` 却跳去别处。
+pub(crate) fn hotkey_groups(groups: &[ProjectGroup]) -> Vec<usize> {
+    let recent = |g: &ProjectGroup| g.sessions.iter().map(|s| s.last_active_ms).max().unwrap_or(0);
+    let mut order: Vec<usize> = (0..groups.len()).collect();
+    order.sort_by_key(|&gi| std::cmp::Reverse(recent(&groups[gi])));
+    order.truncate(9);
+    order
+}
+
 pub(crate) fn head_row(rows: &[Row], gi: usize) -> Option<usize> {
     rows.iter().position(|r| r.is_head_of(gi))
 }
