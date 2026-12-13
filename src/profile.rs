@@ -1749,13 +1749,22 @@ mod tests {
     /// 这比老实告诉他「这个重开了」更糟。
     #[test]
     fn unverified_profiles_declare_no_resume_args() {
-        for name in ["dc", "codex", "opencode", "qwen", "shell"] {
+        for name in ["dc", "opencode", "qwen", "shell"] {
             let p = Profile::builtin(name).unwrap();
             assert!(
                 p.resume_args.is_empty(),
                 "{name}: 恢复方式没实测过，不该编 resume_args"
             );
         }
+    }
+
+    /// codex 开会话时不能指定对话 id，重启后只能按目录接回最近那段交互对话：
+    /// `codex resume --last`。实测 codex-cli 0.177.4（2026-12-13）。
+    #[test]
+    fn codex_resumes_the_latest_conversation_in_its_directory() {
+        let p = Profile::builtin("codex").unwrap();
+        assert_eq!(p.resume_args, vec!["resume", "--last"]);
+        assert!(!p.resumes_by_id(), "codex 不能指定对话 id，不该走按 id 接回");
     }
 
     #[test]
