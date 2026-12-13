@@ -236,9 +236,18 @@ pub(crate) fn submit_unchecked(
 ) -> anyhow::Result<()> {
     if !text.is_empty() {
         mgr.send_input(id, text)?;
+        std::thread::sleep(ENTER_AFTER_TEXT);
     }
     mgr.send_input(id, "")
 }
+
+/// 字敲完、按回车之前等多久。
+///
+/// codex 把「一大串字飞快地进来」当成粘贴（paste burst），粘贴刚结束那一小会儿
+/// 来的回车只当换行，不提交——留言就停在输入框里，日志却记着「已送达」。
+/// 实测（codex 0.177，多行中文留言）：字和回车隔 50ms 会被吞，隔 100ms 已经能
+/// 提交；取 300ms 留余量。只在真有字时等：单独一个回车没有粘贴可言。
+pub(crate) const ENTER_AFTER_TEXT: Duration = Duration::from_millis(300);
 
 /// dct 自己要说的话（重启前后那几句）打一次：只打一次，**绝不重打**。
 /// 字进去了、回车没成，就是 `Sent::Partial`——再打一遍字会叠在输入框里
@@ -248,8 +257,11 @@ pub(crate) fn submit_once(
     id: u32,
     text: &str,
 ) -> crate::resume_notes::Sent {
-    if !text.is_empty() && mgr.send_input(id, text).is_err() {
-        return crate::resume_notes::Sent::No;
+    if !text.is_empty() {
+        if mgr.send_input(id, text).is_err() {
+            return crate::resume_notes::Sent::No;
+        }
+        std::thread::sleep(ENTER_AFTER_TEXT);
     }
     // 只有快照没拍上的那一种错，回车已经发出去了，算送到（同 `mesh::deliver::typed_from`）。
     sent_after_enter(
@@ -3896,6 +3908,64 @@ mod tests {
         let w: &dyn SessionWriter = &mgr;
         assert!(w.type_into(id, "x").is_err());
         assert!(w.draining());
+    }
+
+    /// 字和回车之间真的隔开了：一个 raw 模式的小程序记下最后一个字节到 `\r`
+    /// 隔了多少毫秒，印成 `GAP=<ms>`。少于 `ENTER_AFTER_TEXT` 就是 codex 会把
+    /// 回车吞成换行的那种送法。
+    #[cfg(unix)]
+    #[test]
+    fn submit_waits_between_the_text_and_the_enter() {
+        let mgr = crate::session::SessionManager::new();
+        let script = r#"use Time::HiRes qw(time); system("stty raw -echo"); $|=1; my $last = time; while (sysread(STDIN, my $c, 1)) { if ($c eq "\r") { printf("GAP=%d;\r\n", (time - $last) * 1000); last } $last = time } sleep 5"#;
+        mgr.register_profile(crate::profile::Profile {
+            name: "bridge-gap-fake".into(),
+            command: vec![crate::sys::testing::tool("perl"), "-e".into(), script.into()],
+            is_agent: false,
+            idle_pattern: None,
+            busy_pattern: None,
+            error_pattern: None,
+            ask_pattern: None,
+            activity_noise: Vec::new(),
+            env: Default::default(),
+            secret: None,
+            install: None,
+            login: None,
+            headless: None,
+            api: None,
+            label: Default::default(),
+            note: Default::default(),
+            resume_args: Default::default(),
+            session_id_args: Default::default(),
+            resume_id_args: Default::default(),
+            conversation_file: Default::default(),
+            conversation_file_key: Default::default(),
+            note_args: Default::default(),
+            pairable: false,
+            backend_only: false,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let id = mgr.create(dir.path(), "bridge-gap-fake", None, &[]).unwrap();
+        // 等 perl 起来、把终端切进 raw，不然字会被行模式攒着，量不准。
+        std::thread::sleep(Duration::from_millis(500));
+
+        submit(&mgr, id, "第一行\n第二行，一段像粘贴进来的留言").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let gap = loop {
+            let text = mgr.screen_text_for_test(id);
+            if let Some(rest) = text.split("GAP=").nth(1) {
+                let ms: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                // 一次 printf 写出整段，`;` 在 = 号后面一起到：见到它数字才完整。
+                if !ms.is_empty() && rest[ms.len()..].starts_with(';') {
+                    break ms.parse::<u64>().unwrap();
+                }
+            }
+            assert!(Instant::now() < deadline, "没量到间隔：{text:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // 写死实测的门槛，不从 `ENTER_AFTER_TEXT` 推：常量被改小时这条要跟着红。
+        assert!(gap >= 100, "字和回车只隔了 {gap}ms，codex 会把这个回车当换行");
     }
 
     #[test]
