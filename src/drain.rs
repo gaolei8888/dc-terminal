@@ -395,19 +395,32 @@ pub fn nudge_text(lang: Lang) -> &'static str {
 }
 
 pub fn handoff_text(path: &Path) -> String {
-    handoff_text_in(path, Lang::Zh)
+    handoff_text_in(path, Lang::Zh, false)
 }
 
-pub fn handoff_text_in(path: &Path, lang: Lang) -> String {
-    match lang {
-        Lang::Zh => format!(
+/// 请会话写交接的那句话。`may_come_back`：它的 profile 能按目录接回最近那段
+/// 对话（`resume_args`，比如 codex 的 `resume --last`）——重启后多半接得回，
+/// 但同目录有别的对话时会接错或从空白开始，所以照样请它写，只是不说「接不回来」。
+pub fn handoff_text_in(path: &Path, lang: Lang, may_come_back: bool) -> String {
+    match (lang, may_come_back) {
+        (Lang::Zh, false) => format!(
             "dct 马上要重启，这个会话的对话接不回来。请把要接着做的事写进 `{}`：在做什么、做到哪了、下一步、要注意的坑。写完就停下。",
             path.display()
         ),
-        Lang::En => format!(
+        (Lang::Zh, true) => format!(
+            "dct 马上要重启。重启后会尽量接回这段对话，但不一定接得回。保险起见，请把要接着做的事写进 `{}`：在做什么、做到哪了、下一步、要注意的坑。写完就停下。",
+            path.display()
+        ),
+        (Lang::En, false) => format!(
             "dct is about to restart and this session's conversation cannot be brought back. \
              Please write what is needed to carry on into `{}`: what you are doing, how far you got, \
              the next step, and any pitfalls. Stop once it is written.",
+            path.display()
+        ),
+        (Lang::En, true) => format!(
+            "dct is about to restart. It will try to bring this conversation back afterwards, \
+             but that is not certain. To be safe, please write what is needed to carry on into `{}`: \
+             what you are doing, how far you got, the next step, and any pitfalls. Stop once it is written.",
             path.display()
         ),
     }
@@ -803,6 +816,22 @@ mod tests {
     }
 
     /// 看着空闲但还没准备好接按键：先不请它写交接，准备好了再请。
+    /// 能按目录接回的会话（codex）不该被告知「接不回来」：重启后多半接得回。
+    #[test]
+    fn handoff_text_only_says_lost_when_nothing_can_come_back() {
+        let p = Path::new("/h/1.md");
+        for lang in [Lang::Zh, Lang::En] {
+            let lost = handoff_text_in(p, lang, false);
+            let maybe = handoff_text_in(p, lang, true);
+            assert!(lost.contains("/h/1.md") && maybe.contains("/h/1.md"));
+            assert_ne!(lost, maybe);
+        }
+        assert!(handoff_text_in(p, Lang::Zh, false).contains("接不回来"));
+        assert!(!handoff_text_in(p, Lang::Zh, true).contains("接不回来"));
+        assert!(handoff_text_in(p, Lang::Zh, true).contains("不一定接得回"));
+        assert!(!handoff_text_in(p, Lang::En, true).contains("cannot be brought back"));
+    }
+
     #[test]
     fn handoff_request_waits_until_the_session_is_ready() {
         let t0 = Instant::now();

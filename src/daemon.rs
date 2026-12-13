@@ -754,7 +754,11 @@ impl DrainCtl {
             for a in actions {
                 match a {
                     crate::drain::Action::AskHandoff { id, path } => {
-                        let text = crate::drain::handoff_text_in(&path, self.lang);
+                        let text = crate::drain::handoff_text_in(
+                            &path,
+                            self.lang,
+                            self.mgr.continues_by_dir(id),
+                        );
                         self.type_for_run(generation, id, &text);
                     }
                     crate::drain::Action::Nudge { id } => {
