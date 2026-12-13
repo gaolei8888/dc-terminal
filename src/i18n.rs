@@ -519,6 +519,8 @@ pub enum Key {
     RestartNewDaemonNotUp,
     /// 在会话里敲的 `dct restart`：这个会话的对话重启后接不回来，先自己写交接。
     RestartInitiatorUnresumable,
+    /// 同上，但它的 profile 能按目录接回最近那段对话（codex）：不保证接得回。
+    RestartInitiatorMaybeResumed,
     /// `dct restart --cancel`：现在没在准备重启。
     RestartNothingToCancel,
     /// 界面重连上的是一个新起的后台：回到看板。
@@ -1200,6 +1202,13 @@ pub fn text(k: Key, lang: Lang) -> &'static str {
             en: "Note: this session's conversation will not come back after the restart. If you have unfinished work, \
                  write yourself a handoff first (what you are doing, how far you got, the next step), then restart.",
             zh: "注意：这个会话的对话重启后接不回来。要是手上还有没做完的事，先自己写一份交接\
+                 （在做什么、做到哪了、下一步）再重启。",
+        ),
+        RestartInitiatorMaybeResumed => t!(
+            lang,
+            en: "Note: after the restart dct will try to bring this session's conversation back, but that is not certain. \
+                 If you have unfinished work, write yourself a handoff first (what you are doing, how far you got, the next step), then restart.",
+            zh: "注意：重启后会尽量接回这个会话的对话，但不一定接得回。要是手上还有没做完的事，先自己写一份交接\
                  （在做什么、做到哪了、下一步）再重启。",
         ),
         RestartNothingToCancel => t!(
@@ -3724,6 +3733,7 @@ mod tests {
             RestartSwapping,
             RestartNewDaemonNotUp,
             RestartInitiatorUnresumable,
+            RestartInitiatorMaybeResumed,
             RestartNothingToCancel,
             DaemonRestartedBackToBoard,
             ResumeSessionsExplain,
@@ -3801,7 +3811,7 @@ mod tests {
     fn every_key_is_listed_for_the_guards() {
         // 这个数字改动时，请确认 ALL_KEYS 也补上了新变体——它不是凑出来的，
         // 而是「词条表里到底有多少条」这个事实。
-        assert_eq!(ALL_KEYS.len(), 223, "加了 Key 变体就要同步进 ALL_KEYS");
+        assert_eq!(ALL_KEYS.len(), 224, "加了 Key 变体就要同步进 ALL_KEYS");
         let mut seen: Vec<String> = ALL_KEYS.iter().map(|k| format!("{k:?}")).collect();
         seen.sort();
         let before = seen.len();

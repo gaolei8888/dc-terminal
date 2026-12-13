@@ -1288,6 +1288,13 @@ impl SessionManager {
             .unwrap_or(false)
     }
 
+    /// 这个会话的 profile 能不能按目录接回最近那段对话（声明了 `resume_args`）。
+    /// 会话不在了算不能。
+    pub fn continues_by_dir(&self, id: u32) -> bool {
+        self.with_session(id, |s| Ok(!s.profile.resume_args.is_empty()))
+            .unwrap_or(false)
+    }
+
     fn write_last_sessions(&self, marks: &RestartMarks) {
         let Some(path) = recover(self.last_sessions_path.lock()).clone() else {
             return;

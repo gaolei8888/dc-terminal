@@ -676,8 +676,14 @@ pub fn run_restart(sock: &Path, exe: &Path, lang: Lang, args: Restart) -> Result
     if let Some(me) = initiator {
         // 在会话里敲的：这个会话的对话要是接不回来，现在就说一声，让它先自己
         // 写交接。只看 profile 声明的能力，不认名字。
-        if initiator_unresumable(sock, &live, me) {
-            println!("{}", text(Key::RestartInitiatorUnresumable, lang));
+        match initiator_resume(sock, &live, me) {
+            InitiatorResume::Lost => {
+                println!("{}", text(Key::RestartInitiatorUnresumable, lang))
+            }
+            InitiatorResume::Maybe => {
+                println!("{}", text(Key::RestartInitiatorMaybeResumed, lang))
+            }
+            InitiatorResume::ById => {}
         }
         return Ok(Restarted::Exit(hand_off(c, lang, drain, wait_s + nudge_wait_s)));
     }
@@ -692,17 +698,34 @@ fn session_names(live: &[SessionInfo]) -> std::collections::HashMap<u32, String>
         .collect()
 }
 
-/// 敲命令的会话（`me`）的 profile 声明不了「按 id 接回对话」：重启后它的
-/// 对话回不来。认不出来就当能接回，不吓人。
-fn initiator_unresumable(sock: &Path, live: &[SessionInfo], me: u32) -> bool {
+/// 敲命令的会话（`me`）重启后它的对话回不回得来。
+#[derive(Debug, PartialEq, Eq)]
+enum InitiatorResume {
+    /// 按对话 id 接回，或者认不出来（不吓人）。
+    ById,
+    /// 只能按目录接回最近那段（`resume_args`，比如 codex），不保证。
+    Maybe,
+    /// 什么都接不回。
+    Lost,
+}
+
+/// 只看 profile 声明的能力，不认名字。
+fn initiator_resume(sock: &Path, live: &[SessionInfo], me: u32) -> InitiatorResume {
     let Some(profile) = live.iter().find(|s| s.id == me).map(|s| s.profile.clone()) else {
-        return false;
+        return InitiatorResume::ById;
     };
     let (all, _) = crate::profile::all_profiles(&crate::profile::profiles_dir_for_socket(sock));
-    all.iter()
-        .find(|p| p.name == profile)
-        .or(crate::profile::Profile::builtin(&profile).as_ref())
-        .is_some_and(|p| p.is_agent && !p.resumes_by_id())
+    let builtin = crate::profile::Profile::builtin(&profile);
+    match all.iter().find(|p| p.name == profile).or(builtin.as_ref()) {
+        Some(p) if p.is_agent && !p.resumes_by_id() => {
+            if p.resume_args.is_empty() {
+                InitiatorResume::Lost
+            } else {
+                InitiatorResume::Maybe
+            }
+        }
+        _ => InitiatorResume::ById,
+    }
 }
 
 /// 在会话里敲的 `dct restart`：把重启交给后台就走，不在这里等。
@@ -1752,10 +1775,11 @@ mod tests {
         assert_eq!(String::from_utf8(out.into_inner()).unwrap(), "");
     }
 
-    /// M6：敲 `dct restart` 的会话，profile 声明不了按 id 接回，就提醒它先写交接。
-    /// 认不出的会话、能接回的 profile 都不吓人。
+    /// M6：敲 `dct restart` 的会话，profile 声明不了按 id 接回，就提醒它先写交接；
+    /// 能按目录接回的（codex）说「不一定接得回」，什么都接不回的（opencode）说
+    /// 「接不回来」。认不出的会话、能按 id 接回的 profile 都不吓人。
     #[test]
-    fn initiator_unresumable_reads_the_profile_capability() {
+    fn initiator_resume_reads_the_profile_capability() {
         let home = tempfile::tempdir().unwrap();
         let sock = home.path().join("d.sock");
         let info = |id: u32, profile: &str| SessionInfo {
@@ -1769,10 +1793,11 @@ mod tests {
             last_active_ms: 0,
             machine: None,
         };
-        let live = vec![info(3, "codex"), info(4, "claude")];
-        assert!(initiator_unresumable(&sock, &live, 3));
-        assert!(!initiator_unresumable(&sock, &live, 4));
-        assert!(!initiator_unresumable(&sock, &live, 9));
+        let live = vec![info(3, "codex"), info(4, "claude"), info(5, "opencode")];
+        assert_eq!(initiator_resume(&sock, &live, 3), InitiatorResume::Maybe);
+        assert_eq!(initiator_resume(&sock, &live, 4), InitiatorResume::ById);
+        assert_eq!(initiator_resume(&sock, &live, 5), InitiatorResume::Lost);
+        assert_eq!(initiator_resume(&sock, &live, 9), InitiatorResume::ById);
     }
 
     /// 认不出旧后台 pid 的平台上，「旧后台走了」只认开机编号变了——以前
