@@ -749,7 +749,12 @@ fn send_reply(app: &mut App, id: u32, body: &str) -> Msg {
     let sent = if body.is_empty() {
         send_input(app, id, "")
     } else {
-        send_input(app, id, body).and_then(|()| send_input(app, id, ""))
+        // 中间停一下再按回车：理由同 `bridge::ENTER_AFTER_TEXT`（codex 把紧跟
+        // 在一大串字后面的回车当换行）。
+        send_input(app, id, body).and_then(|()| {
+            std::thread::sleep(crate::bridge::ENTER_AFTER_TEXT);
+            send_input(app, id, "")
+        })
     };
     match sent {
         Ok(()) => text(Key::ActionDone, app.lang).into(),
