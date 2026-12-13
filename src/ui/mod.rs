@@ -2200,6 +2200,14 @@ pub(crate) fn jump_project(app: &mut App, delta: i32) {
     goto_project(app, next);
 }
 
+/// 数字键：第 `k` 个快捷号（0 基，`1` 键是 0）对应的项目，见 `view::hotkey_groups`。
+/// 没有这个号就什么都不做。
+pub(crate) fn goto_hotkey(app: &mut App, k: usize) {
+    if let Some(&gi) = view::hotkey_groups(&app.groups).get(k) {
+        goto_project(app, gi);
+    }
+}
+
 /// 直达第 N 个项目（0 基）。越界什么都不做——按了 `7` 而只有三个项目时，
 /// 不动比跳到最后一个更好懂。
 pub(crate) fn goto_project(app: &mut App, gi: usize) {

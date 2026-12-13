@@ -37,7 +37,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Tab => super::jump_project(app, 1),
         KeyCode::BackTab => super::jump_project(app, -1),
         KeyCode::Char(c @ '1'..='9') if is_plain_key(&key) => {
-            super::goto_project(app, c as usize - '1' as usize)
+            super::goto_hotkey(app, c as usize - '1' as usize)
         }
         // 折叠/展开当前组。看板上左右键原来没有用途，九宫格那边是移动焦点，
         // 两个视图各自的方向语义不冲突。
@@ -438,6 +438,7 @@ fn rows_for(
     };
     let selected = app.list_state.selected();
 
+    let hotkeys = super::view::hotkey_groups(&app.groups);
     app.rows
         .iter()
         .enumerate()
@@ -460,10 +461,10 @@ fn rows_for(
                 if Some(gi) == current { "┃" } else { " " }.into(),
                 accent(),
             );
-            // 序号只给前九个组：`1`…`9` 直达。第十个起靠 Tab，印一个按不动的
-            // 号码等于在屏幕上说谎。组里的会话行不重复写。
-            let num = match row {
-                Row::Header(_) | Row::Single(_) if gi < 9 => format!(" {} ", gi + 1),
+            // 序号只给最近用过的九个组（`view::hotkey_groups`）：`1`…`9` 直达。
+            // 其余靠 Tab，印一个按不动的号码等于在屏幕上说谎。组里的会话行不重复写。
+            let num = match (row, hotkeys.iter().position(|&h| h == gi)) {
+                (Row::Header(_) | Row::Single(_), Some(k)) => format!(" {} ", k + 1),
                 _ => "   ".into(),
             };
             line.push(num, dim());
@@ -979,6 +980,49 @@ mod tests {
             1,
             "只有一路上架，标记不该出现第二次：{c}"
         );
+    }
+
+    /// 数字号码跟着「最近用过」走：十一个项目里最新的那个是 `1`，最旧的两个
+    /// 没有号码；按下去跳到的就是屏幕上印着那个号的项目——印的和按的同一份算法。
+    #[test]
+    fn digits_go_to_the_most_recently_used_projects() {
+        let (mut app, dir) = App::test_app();
+        // p00 最旧……p10 最新；组在看板上按名字排，最新的反而在最底下。
+        let sessions: Vec<SessionInfo> = (0..11u32)
+            .map(|i| SessionInfo {
+                last_active_ms: 1_000 * (i as u64 + 1),
+                ..sess(i + 1, &real_dir(&dir, &format!("p{i:02}")))
+            })
+            .collect();
+        app.set_sessions(sessions);
+
+        let mut term = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        term.draw(|f| draw(f, f.area(), &mut app)).unwrap();
+        // 号码在项目名**前面**，只看那一段，别跟名字后面的会话号混。
+        // 第一行标题里印着当前项目的完整路径，跳过它（它以 `/<名字>` 出现）。
+        let num = |name: &str| -> String {
+            let buf = term.backend().buffer();
+            let a = buf.area;
+            let row = (1..a.height)
+                .map(|y| {
+                    (0..a.width)
+                        .filter_map(|x| buf.cell((x, y)).map(|c| c.symbol().to_string()))
+                        .collect::<String>()
+                })
+                .find(|r| r.contains(&format!(" {name} ")))
+                .unwrap_or_else(|| panic!("列表里没有 {name}"));
+            // 光标行前面还有 `▶`、`┃`，只留数字。
+            row[..row.find(name).unwrap()].chars().filter(char::is_ascii_digit).collect()
+        };
+        assert_eq!(num("p10"), "1", "最新的项目该是 1");
+        assert_eq!(num("p02"), "9", "第九新的该是 9");
+        assert_eq!(num("p00"), "", "最旧的不该有号码");
+        assert_eq!(num("p01"), "", "第二旧的不该有号码");
+
+        handle_key(&mut app, KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.current_group().map(|g| g.name.clone()), Some("p10".into()));
+        handle_key(&mut app, KeyEvent::new(KeyCode::Char('9'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.current_group().map(|g| g.name.clone()), Some("p02".into()));
     }
 
     #[test]

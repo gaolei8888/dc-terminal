@@ -263,7 +263,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             focus_first_of_current_group(app);
         }
         KeyCode::Char(c @ '1'..='9') if is_plain_key(&key) => {
-            super::goto_project(app, c as usize - '1' as usize);
+            super::goto_hotkey(app, c as usize - '1' as usize);
             focus_first_of_current_group(app);
         }
         // `Tab` 走得到一个空项目，就得走得掉它：`x` 只拿得掉「pinned 且没有
