@@ -644,6 +644,10 @@ struct Session {
     dir: PathBuf,
     is_agent: bool,
     checkpoints: Vec<String>,
+    /// 回车那一处的快照还在后台拍着。同一时刻只拍一张：两张抢同一个临时
+    /// 索引会撞锁，而 `git::checkpoint` 撞锁时会删锁重来——那就把正在拍
+    /// 的那张也搅坏了。见 `send_input` 里 `ENTER_CHECKPOINT_WAIT` 那段。
+    checkpoint_busy: bool,
     state: SessionState,
     idle_re: Option<regex::Regex>,
     /// 干活时屏幕上一定有的串，tick() 里判定状态用。跟 idle_re 一起在
@@ -932,6 +936,11 @@ impl Default for SessionManager {
         Self::new()
     }
 }
+
+/// 回车最多为一张快照等这么久，见 `send_input`。平常改几个文本文件的
+/// 快照在这之内拍完，行为跟以前一样；刚冒出几百 MB 媒体文件的那一轮才会
+/// 先发回车、快照在后台补上。
+const ENTER_CHECKPOINT_WAIT: Duration = Duration::from_millis(300);
 
 impl SessionManager {
     /// 开/关「准备重启」状态，见 `draining` 字段。
@@ -1732,6 +1741,9 @@ impl SessionManager {
             dir: dir.to_path_buf(),
             is_agent,
             checkpoints,
+            // 是 agent 就马上有一张在拍（下面建完会话丢给后台的第一张），
+            // 先占住，免得刚建好就按的回车跟它抢同一个临时索引。
+            checkpoint_busy: is_agent,
             state,
             idle_re,
             busy_re,
@@ -1774,19 +1786,32 @@ impl SessionManager {
         if is_agent {
             let dir = dir.to_path_buf();
             std::thread::spawn(move || {
-                let Ok(sha) = git::checkpoint(&dir, id, 0) else {
-                    return;
-                };
+                let taken = git::checkpoint(&dir, id, 0);
                 let mut s = recover(arc.lock());
-                if s.checkpoints.is_empty() {
-                    s.checkpoints.push(sha);
+                if let Ok(sha) = taken {
+                    if s.checkpoints.is_empty() {
+                        s.checkpoints.push(sha);
+                    }
                 }
+                s.checkpoint_busy = false;
             });
         }
         // 会话集合变了，把清单重写一份——`create`/`stop`/`kill`/`prune`
         // 四处之一，绝不能从 `tick()` 调，见 `persist_last_sessions` 文档。
         self.persist_last_sessions();
         Ok(id)
+    }
+
+    /// 测试专用：已经记下的快照张数。
+    #[cfg(test)]
+    pub fn checkpoint_count_for_test(&self, id: u32) -> usize {
+        self.with_session(id, |s| Ok(s.checkpoints.len())).unwrap_or(0)
+    }
+
+    /// 测试专用：回车那张快照是不是还在后台拍。
+    #[cfg(test)]
+    pub fn checkpoint_busy_for_test(&self, id: u32) -> bool {
+        self.with_session(id, |s| Ok(s.checkpoint_busy)).unwrap_or(false)
     }
 
     /// 测试专用：会话 agent 的进程号。
@@ -1904,18 +1929,47 @@ impl SessionManager {
             // 之前的样子」，先把回车放出去再拍，拍到的可能已经掺了 agent 刚
             // 改的东西。失败那条路本来就快（第一句 `rev-parse` 就报错），
             // 不会让回车明显变慢。
+            //
+            // **但只等一小会儿。** 快照的耗时跟「上一轮以来新冒出来多少字节」
+            // 走：agent 刚渲染出几百 MB 的视频、音频，下一次回车就得先把它们
+            // 全部哈希、压缩进 `.git`，实测一次 2～6 秒，机器在换页时更久。
+            // 那几秒里回车一直扣在这儿，人看到的就是「回车按了半天才动」。
+            // 所以快照丢到后台拍，最多等 `ENTER_CHECKPOINT_WAIT`：拍完了照旧
+            // 先拍后发；没拍完就先把回车放出去，快照拍完自己补进
+            // `checkpoints`。代价是这一张可能掺进 agent 刚开头的几处改动——
+            // agent 从收到回车到真正动文件本来就要好几秒，这个窗口很小；
+            // 用户的回车不再被一张快照扣住几秒，这笔账划算。
+            //
+            // 上一张还没拍完（`checkpoint_busy`）就不另起一张：那张拍到的
+            // 本来就是这一轮之前的样子，撤销照样有落脚点。
             let mut checkpoint_failed = false;
             if is_agent {
-                // 慢，无锁。失败时给中文上下文，理由同 create() 里那处——
-                // 见那边的注释。
-                match git::checkpoint(&dir, sid, seq) {
-                    Ok(sha) => {
-                        let mut s = recover(arc.lock());
-                        if s.checkpoints.last() != Some(&sha) {
-                            s.checkpoints.push(sha);
+                let begun = {
+                    let mut s = recover(arc.lock());
+                    !std::mem::replace(&mut s.checkpoint_busy, true)
+                };
+                if begun {
+                    let (tx, rx) = mpsc::channel();
+                    let arc2 = arc.clone();
+                    std::thread::spawn(move || {
+                        let taken = git::checkpoint(&dir, sid, seq);
+                        let ok = taken.is_ok();
+                        {
+                            let mut s = recover(arc2.lock());
+                            if let Ok(sha) = taken {
+                                if s.checkpoints.last() != Some(&sha) {
+                                    s.checkpoints.push(sha);
+                                }
+                            }
+                            s.checkpoint_busy = false;
                         }
+                        // 回车那边可能早就不等了，收不到也无所谓。
+                        let _ = tx.send(ok);
+                    });
+                    // 等不到 = 还在拍，回车先走；拍不上只在等到了的时候报。
+                    if let Ok(ok) = rx.recv_timeout(ENTER_CHECKPOINT_WAIT) {
+                        checkpoint_failed = !ok;
                     }
-                    Err(_) => checkpoint_failed = true,
                 }
             }
             {
@@ -4263,6 +4317,14 @@ mod tests {
             sleep(Duration::from_millis(20));
         }
 
+        // 等建会话那张快照拍完再动 `.git`：它还在拍的话，回车不另起一张，
+        // 也就测不到「拍不上要报出来」。
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while m.checkpoint_busy_for_test(id) {
+            assert!(Instant::now() < deadline, "第一张快照一直没拍完");
+            sleep(Duration::from_millis(20));
+        }
+
         // 把项目变回「不是 git 仓库」——现场那一例的样子。
         fs::remove_dir_all(repo.path().join(".git")).unwrap();
 
@@ -4295,6 +4357,73 @@ mod tests {
             );
             sleep(Duration::from_millis(20));
         }
+    }
+
+    /// **回车不等慢快照。**
+    ///
+    /// 现场（2026-12-13，codex #65）：agent 在项目里渲染了几百 MB 的视频，
+    /// 下一次回车先得把它们哈希进 `.git`，回车被扣住 2～6 秒，人只觉得
+    /// 「回车按了半天才动」。
+    ///
+    /// 「拍得慢」在单测里造法：工作区里放一个随机内容的大文件（随机数据
+    /// 压不动，`git add` 必然要老老实实读写一遍）。钉三件事：回车远早于
+    /// 快照拍完就进了 pty；快照拍完以后照样记进 `checkpoints`；拍着的时候
+    /// 再按回车不另起一张。
+    #[test]
+    fn enter_does_not_wait_for_a_slow_checkpoint() {
+        use std::io::Write;
+        let repo = init_repo();
+        let m = SessionManager::new();
+        m.register_profile(fake_agent());
+        let id = m.create(repo.path(), "fake", empty_secrets(), &[]).unwrap();
+        // 等建会话那张快照落地，免得它跟下面那张抢同一个临时索引。
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while m.checkpoint_count_for_test(id) == 0 {
+            assert!(Instant::now() < deadline, "第一张快照一直没拍上");
+            sleep(Duration::from_millis(20));
+        }
+
+        // 够慢的一张：随机数据压不动。
+        let mut big = fs::File::create(repo.path().join("render.bin")).unwrap();
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut buf = vec![0u8; 1 << 20];
+        for _ in 0..200 {
+            for b in buf.iter_mut() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                *b = seed as u8;
+            }
+            big.write_all(&buf).unwrap();
+        }
+        drop(big);
+
+        m.send_input(id, "PING").unwrap();
+        let t = Instant::now();
+        m.send_input(id, "").unwrap();
+        let enter_took = t.elapsed();
+        assert!(
+            enter_took < ENTER_CHECKPOINT_WAIT + Duration::from_millis(200),
+            "回车被快照扣住了 {enter_took:?}"
+        );
+        assert!(
+            m.checkpoint_busy_for_test(id),
+            "这张快照应该还在后台拍——拍得太快，这条测试没测到慢的那条路"
+        );
+
+        // 拍着的时候再按一次回车：不另起一张，也不报错。
+        m.send_input(id, "").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while m.checkpoint_busy_for_test(id) {
+            assert!(Instant::now() < deadline, "后台快照一直没拍完");
+            sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            m.checkpoint_count_for_test(id),
+            2,
+            "后台拍完的那张要补进 checkpoints，拍着时按的第二次回车不另拍"
+        );
     }
 
     /// **还没登录的 agent 不许被开起来 —— 不管是从哪条路来的。**
