@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::{List, ListItem, Paragraph};
 
@@ -326,6 +326,13 @@ fn handle_pick_profile(app: &mut App, key: KeyEvent) -> Result<()> {
     Ok(())
 }
 
+/// 这一下是不是一个 Ctrl 组合键。**Ctrl+Alt 不算**：Windows 上 AltGr 送来的
+/// 就是 Ctrl+Alt，德语键盘的 `@`、`\` 都这么来——当成快捷键吞掉的话，
+/// 那边的人在路径里打不出反斜杠。
+fn is_ctrl_combo(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT)
+}
+
 /// **这个函数里永远不要 `continue`。** 理由同上。
 fn handle_pick_project(app: &mut App, key: KeyEvent) -> Result<()> {
     let View::PickProject(mut p) = app.view.clone() else {
@@ -388,7 +395,7 @@ fn handle_pick_project(app: &mut App, key: KeyEvent) -> Result<()> {
                 buf.pop();
                 p.naming = Some(buf);
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c) if !is_ctrl_combo(&key) => {
                 buf.push(c);
                 p.naming = Some(buf);
             }
@@ -423,7 +430,7 @@ fn handle_pick_project(app: &mut App, key: KeyEvent) -> Result<()> {
                 buf.pop();
                 p.typing_path = Some(buf);
             }
-            KeyCode::Char(c) => {
+            KeyCode::Char(c) if !is_ctrl_combo(&key) => {
                 buf.push(c);
                 p.typing_path = Some(buf);
             }
@@ -434,6 +441,43 @@ fn handle_pick_project(app: &mut App, key: KeyEvent) -> Result<()> {
     }
 
     let rows = p.rows();
+    let ctrl = is_ctrl_combo(&key);
+
+    // ——动作行的快捷键——
+    //
+    // 搜索框还空着时打 `/` 或 `~`：项目名不会这么开头，这只能是一条路径
+    // （Finder 里打 `/` 也是弹「前往文件夹」）。直接进手输路径态，**这个字
+    // 留在输入框里**——他已经开始打路径了，不该让他再打一遍。只在最近那
+    // 一层：浏览层没有「手输路径…」这一行，屏幕上没有的事不做。
+    if let KeyCode::Char(c @ ('/' | '~')) = key.code {
+        if !ctrl && p.filter.is_empty() && rows.bottom.contains(&PickRow::TypePath) {
+            p.typing_path = Some(c.to_string());
+            app.view = View::PickProject(p);
+            return Ok(());
+        }
+    }
+    // Ctrl+字母：跳到对应那一行，再当作在它上面按了 Enter——跟一路 `↓`
+    // 按过去再回车是**同一条路**，行为不会分叉（新建预填搜索词那些都跟着来）。
+    // 这一层没有那一行（比如浏览层的 Ctrl+O）就不理。别的 Ctrl 组合也不理：
+    // 以前它们掉进下面的 `Char` 分支，Ctrl+N 会往搜索框里打一个「n」。
+    let key = if let KeyCode::Char(c) = key.code {
+        if ctrl {
+            let lower = c.to_ascii_lowercase();
+            let hit =
+                (0..rows.len()).find(|&i| rows.get(i).and_then(PickRow::shortcut) == Some(lower));
+            let Some(i) = hit else {
+                app.view = View::PickProject(p);
+                return Ok(());
+            };
+            p.state.select(Some(i));
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+        } else {
+            key
+        }
+    } else {
+        key
+    };
+
     match key.code {
         // ——Esc 是一级一级退的梯子，不是一步关掉整屏——
         //
@@ -937,11 +981,10 @@ fn row_item<'a>(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| parent.display().to_string());
-            action_item(format!(
-                "{} · {}",
-                text(Key::GoUp, lang),
-                truncate(&name, 24)
-            ))
+            action_item(
+                format!("{} · {}", text(Key::GoUp, lang), truncate(&name, 24)),
+                row,
+            )
         }
         // 「就用这个文件夹」把目录名再说一遍：翻了几层之后，屏幕上离这一行
         // 最近的路径在表头上，而用户按下去的后果是整个项目切过去。
@@ -959,27 +1002,42 @@ fn row_item<'a>(
                 accent(),
             )))
         }
-        PickRow::Browse => action_item(text(Key::BrowseFolders, lang).to_string()),
+        PickRow::Browse => action_item(text(Key::BrowseFolders, lang).to_string(), row),
         // 打了搜索词就把它写进这一行：「新建项目「dc-te」…」比一句泛泛的
         // 「新建项目…」多说了一件用户此刻正想着的事——见 `msg::new_project_named`。
-        PickRow::New => action_item(match filter.trim() {
-            "" => text(Key::NewProject, lang).to_string(),
-            q => msg::new_project_named(lang, q),
-        }),
-        PickRow::TypePath => action_item(text(Key::ManualPath, lang).to_string()),
+        PickRow::New => action_item(
+            match filter.trim() {
+                "" => text(Key::NewProject, lang).to_string(),
+                q => msg::new_project_named(lang, q),
+            },
+            row,
+        ),
+        PickRow::TypePath => action_item(text(Key::ManualPath, lang).to_string(), row),
     }
 }
 
 /// 动作行统一用强调色：它们是**动作**不是数据，混在一片项目名里读起来
 /// 就是又几个项目。
-fn action_item<'a>(label: String) -> ListItem<'a> {
-    ListItem::new(Line::from(Span::styled(label, accent())))
+///
+/// 快捷键压暗写在行尾：二十来个最近项目在上面的时候，一路 `↓` 按到底
+/// 才够得着这几行，而这几行正是「列表里没有」时要用的。写在行上不用背。
+fn action_item<'a>(label: String, row: &PickRow) -> ListItem<'a> {
+    let mut spans = vec![Span::styled(label, accent())];
+    if let Some(c) = row.shortcut() {
+        spans.push(Span::styled(format!("  {}", shortcut_label(c)), dim()));
+    }
+    ListItem::new(Line::from(spans))
+}
+
+/// `'n'` → `"Ctrl+N"`。写全称不写 `⌃`：dct 也跑在 Windows 和 Linux 上，
+/// 那边的人不认识这个符号；仓库别处（底栏的 `Ctrl+C`）也是这么写的。
+pub(crate) fn shortcut_label(c: char) -> String {
+    format!("Ctrl+{}", c.to_ascii_uppercase())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
     use ratatui::backend::TestBackend;
     use ratatui::widgets::ListState;
 
@@ -1828,6 +1886,100 @@ mod tests {
                 screen.contains(&label),
                 "「{label}」被列表挤没了：\n{screen}"
             );
+        }
+    }
+
+    fn ctrl(app: &mut App, c: char) {
+        handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)).unwrap();
+    }
+
+    /// 二十来个最近项目挡在上面时，动作行一个 Ctrl 键就到——而且走的是
+    /// 跟「挪过去按 Enter」同一条路：Ctrl+N 的名字照样预填搜索词。
+    #[test]
+    fn ctrl_keys_reach_the_action_rows_without_walking_the_list() {
+        let (_t, _g, mut app, root) = tree(&["a"]);
+        let many: Vec<String> = (0..30).map(|i| format!("/w/proj{i}")).collect();
+
+        open_picker(&mut app, many.clone(), root.clone());
+        ctrl(&mut app, 'o');
+        assert!(picker(&app).browsing, "Ctrl+O 没进翻文件夹那一层");
+
+        open_picker(&mut app, many.clone(), root.clone());
+        for c in "zz".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        ctrl(&mut app, 'n');
+        assert_eq!(
+            picker(&app).naming.as_deref(),
+            Some("zz"),
+            "名字没预填搜索词"
+        );
+
+        open_picker(&mut app, many, root);
+        ctrl(&mut app, 'l');
+        assert_eq!(picker(&app).typing_path.as_deref(), Some(""));
+    }
+
+    /// 这一层没有那一行，快捷键就不做事；别的 Ctrl 组合也**不往搜索框里
+    /// 打字**——以前 Ctrl+N 会在搜索框里留一个「n」。
+    #[test]
+    fn ctrl_keys_without_a_row_do_nothing_and_never_type_into_the_search() {
+        let (_t, _g, mut app, root) = tree(&["a"]);
+        open_picker(&mut app, vec!["/w/x".into()], root.clone());
+        ctrl(&mut app, 'x');
+        assert_eq!(picker(&app).filter, "", "Ctrl+X 打进了搜索框");
+
+        // 浏览层没有「翻文件夹找…」，也没有「手输路径…」
+        ctrl(&mut app, 'o');
+        let before = picker(&app);
+        assert!(before.browsing);
+        ctrl(&mut app, 'o');
+        ctrl(&mut app, 'l');
+        let after = picker(&app);
+        assert_eq!(after.cwd, before.cwd);
+        assert_eq!(after.typing_path, None);
+        assert_eq!(after.filter, "");
+    }
+
+    /// 搜索框空着时第一个字打 `/` 或 `~`，就是在打路径：直接进手输路径态，
+    /// 那个字留在输入框里。搜索词已经有字了，`/` 就只是搜索词的一部分。
+    #[test]
+    fn a_leading_slash_or_tilde_starts_typing_a_path() {
+        let (_t, _g, mut app, root) = tree(&[]);
+        for c in ['/', '~'] {
+            open_picker(&mut app, vec!["/w/x".into()], root.clone());
+            press(&mut app, KeyCode::Char(c));
+            assert_eq!(picker(&app).typing_path, Some(c.to_string()));
+        }
+
+        open_picker(&mut app, vec!["/w/x".into()], root);
+        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Char('/'));
+        let p = picker(&app);
+        assert_eq!(p.typing_path, None);
+        assert_eq!(p.filter, "w/");
+    }
+
+    /// AltGr（Ctrl+Alt）打出来的字照常进搜索框，不当快捷键。
+    #[test]
+    fn altgr_characters_still_type() {
+        let (_t, _g, mut app, root) = tree(&[]);
+        open_picker(&mut app, vec!["/w/x".into()], root);
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        handle_key(&mut app, KeyEvent::new(KeyCode::Char('@'), altgr)).unwrap();
+        assert_eq!(picker(&app).filter, "@");
+    }
+
+    /// 快捷键写在动作行上，不用背。
+    #[test]
+    fn the_action_rows_show_their_shortcuts() {
+        let (_t, _g, mut app, root) = tree(&[]);
+        open_picker(&mut app, vec!["/w/x".into()], root);
+        let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        term.draw(|f| draw(f, f.area(), &mut app)).unwrap();
+        let screen = buffer_text(term.backend().buffer());
+        for k in ["Ctrl+O", "Ctrl+N", "Ctrl+L"] {
+            assert!(screen.contains(k), "行上没写 {k}：\n{screen}");
         }
     }
 

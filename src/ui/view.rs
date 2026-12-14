@@ -705,6 +705,22 @@ pub enum PickRow {
     TypePath,
 }
 
+impl PickRow {
+    /// 动作行的 Ctrl 快捷键（小写字母）。**画和按键共用这一张表**：行尾
+    /// 写的「Ctrl+N」和 `pick.rs` 里认的键是同一个来源，不会一边改了一边没改。
+    ///
+    /// 用 Ctrl 组合而不是单个字母：这一屏打字就是搜索，`n` 得留给搜「n」。
+    /// 三个字母取的是各处通用的习惯——O 打开、N 新建、L 地址栏。
+    pub fn shortcut(&self) -> Option<char> {
+        match self {
+            PickRow::Browse => Some('o'),
+            PickRow::New => Some('n'),
+            PickRow::TypePath => Some('l'),
+            _ => None,
+        }
+    }
+}
+
 /// 一屏的行，按光标从上到下的顺序分成三段。
 ///
 /// **分段是为了让动作行不跟着滚走。** 原来六七行动作混在列表末尾，
