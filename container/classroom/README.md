@@ -65,6 +65,23 @@ Docker socket。`dcw-classroom.service` 是 dataclue.cn 使用的配置。
 15 秒续约。结束、过期、退出或重置链接会关闭协助连接。学生每 5 秒看到
 协助提示。只读查看不会发送按键、调整学生会话尺寸或修改文件。
 
+### 平板开通（服务端直换）
+
+老年版平板在 App 里用手机号+验证码登录，没有浏览器流程，不走 `/sso/start`。两步：
+
+1. classroom 后端在验证码通过后调 `POST /integration/device-tickets`，请求头同
+   `/integration/tickets`（`Authorization: Bearer <classroom 服务密钥>`、`X-DCT-Issuer: classroom`；
+   只认 classroom），body `{tenant, subject, name, deviceId, deviceLabel?}`。DCT 照常向
+   permissionsUrl 确认 active 且 role=student，绑定或新建工作区，返回
+   `{workspace:{id, ticket, expiresAt}}`：id 32 位十六进制，ticket 64 位十六进制、60 秒、一次性。
+2. 平板调 `POST /w/<id>/_device/claim`，body `{ticket, client:"dc-android"}`，得到
+   `Set-Cookie: dcw_student`（180 天、device 会话），返回 `{ok:true, expiresAt}`。之后续期照旧走
+   `/_device/session`。
+
+票据只存摘要；拿到别的工作区地址上用、过期、工作区链接已重置都会作废。领取时再查一次权限。
+会话里记下 `deviceId`/`deviceLabel`，为以后按设备吊销预留；现在吊销仍是整个工作区一起（重置/停用链接，
+或 classroom 把账号置为 inactive）。180 天的会话不经过 classroom。
+
 ## 验证
 
 `node --test container/classroom/server.test.mjs container/classroom/admin-ui.test.cjs`
