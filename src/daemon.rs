@@ -366,6 +366,9 @@ pub(crate) fn run_with_hooks(
     }
     crate::bridge::spawn_event_consumer(event_rx, bridge.clone());
 
+    // 看板点名叫醒：没有令牌就空转，`dct board login` 之后自己接上。
+    crate::board::spawn(socket.to_path_buf(), mgr.clone(), secrets.clone());
+
     // 留言的投递线程：每秒看一眼排着队的留言，会话空下来就送一条。槽是空的
     // （还没登录）就什么都不做；登录之后槽里换上的那一份下一拍就接上。
     {

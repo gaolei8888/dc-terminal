@@ -57,6 +57,10 @@ pub const GATE_TOKEN_KEY: &str = "__gate__";
 /// profile 不可能占用的名字；它只在守护进程里用，不经过任何发给界面的响应。
 pub const LIVE_PUBLISH_KEY: &str = "__live_publish__";
 
+/// 看板（board.metaclue.net）的令牌。用户自己 `dct board login` 填进来，只有
+/// 守护进程读它：看板线程连看板、`Request::BoardPost` 替会话发帖。
+pub const BOARD_TOKEN_KEY: &str = "__board__";
+
 /// 跟着 socket 走，测试自动隔离（同 `projects::store_path_for_socket`）。
 pub fn secrets_path_for_socket(socket: &Path) -> PathBuf {
     match socket.parent() {
