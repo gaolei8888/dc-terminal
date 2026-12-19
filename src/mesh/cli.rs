@@ -161,7 +161,7 @@ fn lang_for(sock: &Path) -> Lang {
     })
 }
 
-fn connect_or_start(sock: &Path) -> Option<Client> {
+pub(crate) fn connect_or_start(sock: &Path) -> Option<Client> {
     if let Ok(c) = Client::connect(sock) {
         return Some(c);
     }

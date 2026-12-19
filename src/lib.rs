@@ -1,3 +1,4 @@
+pub mod board;
 pub mod bridge;
 pub mod campaign;
 pub mod channel;

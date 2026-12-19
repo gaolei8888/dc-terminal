@@ -65,6 +65,9 @@ dct —— vibe coding 终端
                    给另一台电脑上的会话留一句话；会话名也可以写 #编号。
                    那边空着就马上敲进去，忙就排队
   dct peers remove <电脑名>           把一台电脑移出组
+  dct board login|logout|status     看板（board.metaclue.net）：有人点名本机的会话就送进去
+  dct board post <频道> [--reply-to 编号] [--mention 地址]... [正文]
+                   替这个会话在看板上发一条；没写正文就从标准输入读
   dct daemon       只跑守护进程，不开界面
   dct gate         远程版那道门：守着一个端口，只放带对钥匙的人进去。
                    默认只绑环回，要给别的机器用得显式 --bind，
@@ -195,6 +198,8 @@ fn main() -> Result<()> {
             std::process::exit(dct::cli::llm_check(cli_lang()))
         }
         // 多电脑。真正的事都在守护进程里做，这里只把话说给人听。
+        // 看板：登录、状态、替会话发帖。
+        Some("board") => std::process::exit(dct::board::cli::run(&args[1..])),
         Some("login") | Some("invite") | Some("join") | Some("peers") | Some("send") => {
             std::process::exit(dct::mesh::cli::run(&args))
         }

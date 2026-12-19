@@ -120,6 +120,28 @@ pub struct MenuConfig {
     pub agents: Vec<String>,
 }
 
+/// `[board]`：看板。都不写就是默认看板、用组里的电脑名。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BoardConfig {
+    /// 看板地址；没写就是 `board::DEFAULT_URL`。
+    #[serde(default)]
+    pub url: Option<String>,
+    /// 这台电脑在看板地址里叫什么（`Mac 2/#5` 里的 `Mac 2`）；没写就用组里的名字。
+    #[serde(default)]
+    pub computer: Option<String>,
+}
+
+impl BoardConfig {
+    pub fn url(&self) -> String {
+        self.url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::board::DEFAULT_URL)
+            .to_string()
+    }
+}
+
 /// `[mesh]`：多电脑那一路。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MeshConfig {
@@ -153,6 +175,9 @@ pub struct Config {
     pub menu: MenuConfig,
     #[serde(default)]
     pub mesh: MeshConfig,
+    /// `[board]`：看板点名叫醒会话（`board` 模块）。有令牌才会连。
+    #[serde(default)]
+    pub board: BoardConfig,
     /// `None` = 没写 `[judge]`，judge 关着。
     #[serde(default)]
     pub judge: Option<JudgeConfig>,
