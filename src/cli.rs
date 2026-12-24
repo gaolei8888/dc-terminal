@@ -1095,7 +1095,9 @@ fn oauth_lookup(
 pub struct LoadedLlm {
     pub backend: std::sync::Arc<dyn crate::llm::Backend>,
     pub model: String,
-    pub provider: String,
+    /// `[llm].provider` 没有默认值（见 `config.rs`）；能走到 `Ok` 说明写了，
+    /// 但留成 `Option` 跟配置同形，不在这里替谁补一个。
+    pub provider: Option<String>,
     pub http: bool,
 }
 
@@ -1104,7 +1106,8 @@ pub enum LoadLlmError {
     NotEnabled(std::path::PathBuf),
     Problem {
         error: crate::llm::resolve::ResolveError,
-        provider: String,
+        /// 没写 provider 时是 `None`，`error` 就是 `NoProvider`。
+        provider: Option<String>,
         http: bool,
     },
 }
@@ -1157,7 +1160,7 @@ pub fn load_llm_backend() -> Result<LoadedLlm, LoadLlmError> {
     match crate::llm::resolve::resolve(llm, &lookup, &secrets, &oauth) {
         Ok(backend) => Ok(LoadedLlm {
             backend,
-            model: llm.model.clone().unwrap_or_else(|| llm.provider.clone()),
+            model: llm.model.clone().or_else(|| llm.provider.clone()).unwrap_or_default(),
             provider: llm.provider.clone(),
             http,
         }),
@@ -1175,7 +1178,10 @@ pub fn llm_check(lang: Lang) -> i32 {
             return 1;
         }
         Err(LoadLlmError::Problem { error, provider, http }) => {
-            println!("{}", crate::i18n::msg::llm_using(lang, &provider, http));
+            // 没写 provider 就没有「用的是谁」可说：直接落到下面 NoProvider 的提示。
+            if let Some(provider) = &provider {
+                println!("{}", crate::i18n::msg::llm_using(lang, provider, http));
+            }
             println!(
                 "{}",
                 crate::i18n::msg::llm_cannot_connect(lang, &crate::i18n::msg::llm_problem(lang, &error))
@@ -1183,7 +1189,9 @@ pub fn llm_check(lang: Lang) -> i32 {
             return 1;
         }
     };
-    println!("{}", crate::i18n::msg::llm_using(lang, &loaded.provider, loaded.http));
+    if let Some(provider) = &loaded.provider {
+        println!("{}", crate::i18n::msg::llm_using(lang, provider, loaded.http));
+    }
     let backend = loaded.backend;
 
     let p = crate::llm::Prompt {

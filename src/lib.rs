@@ -1,3 +1,4 @@
+pub mod answer;
 pub mod board;
 pub mod bridge;
 pub mod campaign;
@@ -45,6 +46,7 @@ pub mod settings;
 pub mod student_projects;
 pub mod sys;
 pub mod theme;
+pub mod train_record;
 pub mod ui;
 pub mod verify;
 pub mod voice;
