@@ -1513,8 +1513,7 @@ fn help_ctx_for(app: &App, view: &View) -> view::HelpCtx {
         // `has_live_session`，不是另写一个 `sessions.is_empty()`。
         can_remove: app
             .current_group()
-            .map(|g| g.machine.is_none() && g.pinned && !g.has_live_session())
-            .unwrap_or(false),
+            .is_some_and(|g| g.can_unpin()),
         // 跟 `jump_project` 逐条对上：0 个组直接 return，1 个组
         // `rem_euclid(1)` 恒为 0（原地不动）。两种都不该写这个键。
         can_switch_project: app.groups.len() > 1,
@@ -1696,8 +1695,8 @@ pub(crate) fn unpin_current(app: &mut App) -> bool {
     // 组能出现在看板上只有两个理由：有**在跑**的会话、或者被 pin 了
     // （见 `group_sessions` 的成员规则）。上面已经排掉前者，所以走到这儿的
     // 必然是 pinned——真不是（结构上到不了）就什么都不做，而不是发一个
-    // 守护进程认不出的 unpin。
-    if !g.pinned {
+    // 守护进程认不出的 unpin。补上来的本机空行也在这里挡住。
+    if !g.can_unpin() {
         return false;
     }
     let key = g.dir.clone();
@@ -2364,9 +2363,14 @@ pub(crate) fn sync_board_cursor_from_grid(app: &mut App) {
 pub(crate) fn open_new_session(app: &mut App, code: KeyCode) {
     // 光标在别的电脑的组上：开在那台电脑上。下面这一整套（本机 agent 列表、
     // 本机 git、本机密钥）一样都用不上。
-    if let Some(peer) = app.current_group().and_then(|g| g.machine.clone()) {
-        board::open_remote(app, peer, code);
-        return;
+    //
+    // `p` 刚选定的本机项目（`pending_project`）优先于光标：没有会话的项目在
+    // 看板上没有行，光标还停在原处，那里可能正是别的电脑。
+    if app.pending_project.is_none() {
+        if let Some(peer) = app.current_group().and_then(|g| g.machine.clone()) {
+            board::open_remote(app, peer, code);
+            return;
+        }
     }
     // entries 带的是完整信息（label/note/status/密钥提示/安装提示），
     // 渲染时把置灰项和原因画出来、四种状态各自路由到哪，见
