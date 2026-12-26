@@ -113,6 +113,7 @@ pub fn capability_of(req: &Request) -> Option<Capability> {
         | Request::MeshInvite
         | Request::MeshInviteCancel
         | Request::MeshRemove { .. }
+        | Request::MeshRename { .. }
         | Request::MeshPeers
         | Request::MeshSend { .. }
         | Request::Drain { .. }

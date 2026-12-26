@@ -2514,6 +2514,11 @@ pub mod msg {
                 en: "A computer cannot remove itself. Remove it from one of your other computers".to_string(),
                 zh: "不能移除这台电脑自己。到你的另一台电脑上移除它".to_string(),
             ),
+            NameTaken(name) => t!(
+                lang,
+                en: format!("Another computer in the group is already called {name}. Pick a different name"),
+                zh: format!("组里已经有一台电脑叫 {name} 了，换个名字"),
+            ),
             NotSaved => t!(
                 lang,
                 en: "Could not save the group list on this computer. Nothing was changed".to_string(),
@@ -2636,6 +2641,15 @@ pub mod msg {
         t!(lang, en: format!("{name} has joined"), zh: format!("{name} 已加入"))
     }
 
+    /// `dct peers rename` 改成了。
+    pub fn mesh_member_renamed(lang: Lang, old: &str, new: &str) -> String {
+        t!(
+            lang,
+            en: format!("{old} is now called {new}. Computers that are offline right now will not see the new name yet"),
+            zh: format!("{old} 已改名为 {new}。现在不在线的电脑这次收不到新名字"),
+        )
+    }
+
     pub fn mesh_member_removed(lang: Lang, name: &str) -> String {
         t!(lang, en: format!("{name} has been removed"), zh: format!("{name} 已移出"))
     }
@@ -2657,8 +2671,8 @@ pub mod msg {
     pub fn mesh_peers_usage(lang: Lang) -> String {
         t!(
             lang,
-            en: "Usage: dct peers | dct peers remove <name>".to_string(),
-            zh: "用法：dct peers | dct peers remove <电脑名>".to_string(),
+            en: "Usage: dct peers | dct peers remove <name> | dct peers rename <name> <new name>".to_string(),
+            zh: "用法：dct peers | dct peers remove <电脑名> | dct peers rename <电脑名> <新名字>".to_string(),
         )
     }
 
@@ -3909,6 +3923,7 @@ mod tests {
             Mesh(crate::proto::MeshProblem::BadName),
             Mesh(crate::proto::MeshProblem::NoSuchMachine("pc".into())),
             Mesh(crate::proto::MeshProblem::CannotRemoveSelf),
+            Mesh(crate::proto::MeshProblem::NameTaken("pc".into())),
             Mesh(crate::proto::MeshProblem::NotSaved),
             Mesh(crate::proto::MeshProblem::TooLong),
             Mesh(crate::proto::MeshProblem::BadAddress("pc".into())),

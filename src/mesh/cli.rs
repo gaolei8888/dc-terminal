@@ -413,6 +413,21 @@ pub(crate) fn peers(
             let _ = writeln!(out, "{}", msg::mesh_member_removed(lang, who));
             0
         }
+        ["rename", who, new_name] => {
+            let req = Request::MeshRename {
+                name: who.to_string(),
+                new_name: new_name.to_string(),
+            };
+            if view_of(call, req, err, lang).is_none() {
+                return 1;
+            }
+            let _ = writeln!(
+                out,
+                "{}",
+                msg::mesh_member_renamed(lang, &c(who), &c(new_name.trim()))
+            );
+            0
+        }
         _ => {
             let _ = writeln!(err, "{}", msg::mesh_peers_usage(lang));
             2
@@ -614,6 +629,7 @@ mod tests {
             &["join"],
             &["peers"],
             &["peers", "remove", "B"],
+            &["peers", "rename", "B", "C"],
             &["send", "B/x", "hi"],
         ];
         for argv in cases {
@@ -655,6 +671,10 @@ mod tests {
             Request::MeshInvite,
             Request::MeshInviteCancel,
             Request::MeshRemove { name: "n".into() },
+            Request::MeshRename {
+                name: "n".into(),
+                new_name: "m".into(),
+            },
             Request::MeshPeers,
             Request::MeshSend {
                 to: "a/b".into(),
@@ -835,7 +855,10 @@ mod tests {
         let (mut out, mut err) = (vec![], vec![]);
         let code = peers(&mut sc.call(), &mut out, &mut err, Lang::Zh, &args(&["approve", "B"]));
         assert_eq!(code, 2);
-        assert_eq!(s(&err).trim(), "用法：dct peers | dct peers remove <电脑名>");
+        assert_eq!(
+            s(&err).trim(),
+            "用法：dct peers | dct peers remove <电脑名> | dct peers rename <电脑名> <新名字>"
+        );
     }
 
     fn args(v: &[&str]) -> Vec<String> {
@@ -998,6 +1021,58 @@ mod tests {
             None,
         );
         assert!(seen[0].contains("text_chars: 4"), "{seen:?}");
+    }
+
+    #[test]
+    fn peers_rename_says_what_happened_or_why_not() {
+        let (mut out, mut err) = (vec![], vec![]);
+        let sc = Script::new(vec![Response::Mesh(view(true, &[("win", true)]))]);
+        assert_eq!(
+            peers(
+                &mut sc.call(),
+                &mut out,
+                &mut err,
+                Lang::Zh,
+                &args(&["rename", "Windows", "win"]),
+            ),
+            0
+        );
+        assert!(s(&out).contains("Windows 已改名为 win"), "{}", s(&out));
+        assert!(
+            sc.seen.borrow().iter().any(|r| r.contains("MeshRename")),
+            "{:?}",
+            sc.seen.borrow()
+        );
+
+        let sc = Script::new(vec![Response::Error(ErrorCode::Mesh(
+            MeshProblem::NameTaken("Mac".into()),
+        ))]);
+        assert_eq!(
+            peers(
+                &mut sc.call(),
+                &mut out,
+                &mut err,
+                Lang::Zh,
+                &args(&["rename", "Windows", "Mac"]),
+            ),
+            1
+        );
+        assert!(s(&err).contains("已经有一台电脑叫 Mac"), "{}", s(&err));
+
+        // 少了新名字：给用法，不发请求。
+        let sc = Script::new(vec![]);
+        err.clear();
+        assert_eq!(
+            peers(
+                &mut sc.call(),
+                &mut out,
+                &mut err,
+                Lang::Zh,
+                &args(&["rename", "Windows"]),
+            ),
+            2
+        );
+        assert!(s(&err).contains("dct peers rename"));
     }
 
     #[test]

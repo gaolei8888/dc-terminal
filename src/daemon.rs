@@ -946,6 +946,11 @@ fn handle_mesh(
             .ok_or(MeshProblem::NotLoggedIn)
             .and_then(|(m, n)| group::remove(&m, n.as_ref(), &name))
             .map(|_| view(ctl)),
+        Request::MeshRename { name, new_name } => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .and_then(|(m, n)| group::rename(&m, n.as_ref(), &name, &new_name))
+            .map(|_| view(ctl)),
         Request::MeshPeers => ctl
             .running()
             .ok_or(MeshProblem::NotLoggedIn)
@@ -1948,6 +1953,7 @@ fn serve(
                 | Request::MeshInvite
                 | Request::MeshInviteCancel
                 | Request::MeshRemove { .. }
+                | Request::MeshRename { .. }
                 | Request::MeshPeers
                 | Request::MeshSend { .. }),
             ) => handle_mesh(
@@ -2538,6 +2544,7 @@ fn handle(
         | Request::MeshInvite
         | Request::MeshInviteCancel
         | Request::MeshRemove { .. }
+        | Request::MeshRename { .. }
         | Request::MeshPeers
         | Request::MeshSend { .. } => Ok(Response::Error(ErrorCode::BadRequest(
             "Mesh requests are local only".into(),
@@ -6097,6 +6104,10 @@ mod tests {
             Request::MeshInvite,
             Request::MeshInviteCancel,
             Request::MeshRemove { name: "x".into() },
+            Request::MeshRename {
+                name: "x".into(),
+                new_name: "y".into(),
+            },
             Request::MeshPeers,
             Request::MeshSend {
                 to: "pc/s".into(),
@@ -6591,6 +6602,10 @@ mod mesh_tests {
             Request::MeshInvite,
             Request::MeshInviteCancel,
             Request::MeshRemove { name: "x".into() },
+            Request::MeshRename {
+                name: "x".into(),
+                new_name: "y".into(),
+            },
             Request::MeshPeers,
             Request::MeshSend {
                 to: "pc/s".into(),

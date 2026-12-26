@@ -105,6 +105,77 @@ pub fn remove(mesh: &Mutex<Mesh>, net: &dyn Net, who: &str) -> Result<String, Me
     Ok(name)
 }
 
+/// 给组里一台电脑改名（`dct peers rename`）。`who` 是电脑名或端点，可以是
+/// 这台自己。返回 `(旧名, 新名)`。
+///
+/// 跟 [`remove`] 一样：换掉名单里那一条的名字、签下一版、发给其余各台。
+/// `roster::accept` 不要求名字不变，所以旧版 dct 收到这份名单也照收；被改名
+/// 的那台在 `commit` 里从名单读回自己那一条，自己的名字也就跟着变了。
+/// 只有一台、还没进组的，走 [`Mesh::rename`]（重签创世名单）。
+pub fn rename(
+    mesh: &Mutex<Mesh>,
+    net: &dyn Net,
+    who: &str,
+    new_name: &str,
+) -> Result<(String, String), MeshProblem> {
+    let new_name = new_name.trim();
+    if !super::valid_name(new_name) {
+        return Err(MeshProblem::BadName);
+    }
+    let (old, payload, to) = {
+        let mut m = lock(mesh);
+        let current = m.roster.clone().ok_or(MeshProblem::NotLoggedIn)?;
+        let target = current
+            .roster
+            .by_name(who)
+            .or_else(|| current.roster.member(who))
+            .cloned()
+            .ok_or_else(|| MeshProblem::NoSuchMachine(who.to_string()))?;
+        if target.name == new_name {
+            return Ok((target.name.clone(), target.name));
+        }
+        if current
+            .roster
+            .members
+            .iter()
+            .any(|x| x.endpoint != target.endpoint && x.name == new_name)
+        {
+            return Err(MeshProblem::NameTaken(new_name.to_string()));
+        }
+        if m.is_alone() {
+            m.rename(new_name)?;
+            return Ok((target.name, new_name.to_string()));
+        }
+        let members = current
+            .roster
+            .members
+            .iter()
+            .map(|x| {
+                let mut x = x.clone();
+                if x.endpoint == target.endpoint {
+                    x.name = new_name.to_string();
+                }
+                x
+            })
+            .collect();
+        let next = sign_next(&m, &current.roster, members);
+        let to = recipients(&m, &next);
+        m.commit(next.clone()).map_err(|_| MeshProblem::NotSaved)?;
+        if target.endpoint == m.me.endpoint {
+            if let Some(s) = &m.store {
+                // 名单里已经是新名字（重启时以名单为准）；这份只是给
+                // 「以后退了组再建」时用的，存不下不算失败。
+                let _ = s.set_name(new_name);
+            }
+        }
+        m.journal
+            .mesh(&format!("renamed endpoint={}", target.endpoint));
+        (target.name, wire::encode(&Payload::Roster(next)), to)
+    };
+    broadcast(mesh, net, &to, &payload);
+    Ok((old, new_name.to_string()))
+}
+
 pub(super) fn sign_next(m: &Mesh, current: &Roster, members: Vec<dct_mesh::Member>) -> dct_mesh::SignedRoster {
     let next = Roster {
         group: current.group.clone(),
@@ -341,6 +412,94 @@ mod tests {
         // 不是因为这条留言本身造得不对。
         let mut before = Mesh::new(keys(1), "A".into(), Some(c.roster()));
         assert!(before.on_envelope(&env).is_some(), "移出之前这条是会收的");
+    }
+
+    /// 改别人的名：每台的名单都换成新名字，被改的那台自己也知道；留言照常
+    /// 认它（名单换了，钥匙没换）。
+    #[test]
+    fn renaming_another_machine_reaches_everyone_including_it() {
+        let hub = FakeHub::new();
+        let (a, b) = ab(&hub);
+        let c = Node::new(&hub, 3, "C");
+        c.login();
+        a.invite_in(&c);
+
+        assert_eq!(
+            rename(&a.mesh, &a.net, "C", " win ").unwrap(),
+            ("C".to_string(), "win".to_string())
+        );
+        assert_eq!(a.names(), ["A", "B", "win"]);
+        assert_eq!(b.roster(), a.roster(), "B 也收到了");
+        assert_eq!(c.roster(), a.roster(), "C 自己也收到了");
+        assert_eq!(c.me().name, "win", "C 知道自己的新名字");
+        assert_eq!(c.me().endpoint, c.ep, "端点不变");
+        assert_eq!(a.roster().roster.version, 4);
+
+        // 重启之后还是新名字：`Mesh::new` 以名单为准。
+        let restarted = Mesh::new(keys(3), "C".into(), Some(c.roster()));
+        assert_eq!(restarted.me.name, "win");
+    }
+
+    /// 改自己的名（已经在组里）：名单里自己那一条换掉，别的电脑收到。
+    #[test]
+    fn renaming_this_machine_while_in_a_group() {
+        let hub = FakeHub::new();
+        let (a, b) = ab(&hub);
+        assert_eq!(
+            rename(&a.mesh, &a.net, "A", "Mac").unwrap(),
+            ("A".to_string(), "Mac".to_string())
+        );
+        assert_eq!(a.me().name, "Mac");
+        assert_eq!(b.names(), ["B", "Mac"]);
+        assert_eq!(b.roster(), a.roster());
+    }
+
+    /// 只有自己一台：走 `Mesh::rename`，名单还是创世那一版、按新名字重签。
+    #[test]
+    fn renaming_a_lone_machine_resigns_its_genesis() {
+        let hub = FakeHub::new();
+        let a = Node::new(&hub, 1, "A");
+        a.login();
+        rename(&a.mesh, &a.net, "A", "Mac").unwrap();
+        assert_eq!(a.names(), ["Mac"]);
+        assert_eq!(a.roster().roster.version, 1);
+    }
+
+    /// 撞名、不合规、没这台：一律拒，名单一个字不动。改成原名什么都不发。
+    #[test]
+    fn rename_refuses_taken_bad_and_unknown_names_and_changes_nothing() {
+        let hub = FakeHub::new();
+        let (a, b) = ab(&hub);
+        let before = a.roster();
+        assert_eq!(
+            rename(&a.mesh, &a.net, "A", "B"),
+            Err(MeshProblem::NameTaken("B".into()))
+        );
+        assert_eq!(rename(&a.mesh, &a.net, "A", "  "), Err(MeshProblem::BadName));
+        assert_eq!(rename(&a.mesh, &a.net, "A", "x/y"), Err(MeshProblem::BadName));
+        assert_eq!(
+            rename(&a.mesh, &a.net, "A", &"长".repeat(dct_mesh::roster::MAX_NAME_LEN + 1)),
+            Err(MeshProblem::BadName)
+        );
+        assert_eq!(
+            rename(&a.mesh, &a.net, "Z", "Y"),
+            Err(MeshProblem::NoSuchMachine("Z".into()))
+        );
+        assert_eq!(
+            rename(&a.mesh, &a.net, "B", "B").unwrap(),
+            ("B".to_string(), "B".to_string())
+        );
+        assert_eq!(a.roster(), before);
+        assert_eq!(b.roster(), before);
+    }
+
+    /// 用端点也能指一台电脑（名字里有空格、或者名字乱了的时候）。
+    #[test]
+    fn rename_accepts_an_endpoint_too() {
+        let hub = FakeHub::new();
+        let (a, b) = ab(&hub);
+        rename(&a.mesh, &a.net, &b.ep, "B2").unwrap();
+        assert_eq!(b.me().name, "B2");
     }
 
     /// 一台卡住不拖着别的：广播 6 台只花一次 `send` 的时间——

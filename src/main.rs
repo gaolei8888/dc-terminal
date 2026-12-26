@@ -76,6 +76,7 @@ dct —— vibe coding 终端
                    给另一台电脑上的会话留一句话；会话名也可以写 #编号。
                    那边空着就马上敲进去，忙就排队
   dct peers remove <电脑名>           把一台电脑移出组
+  dct peers rename <电脑名> <新名字>  给组里一台电脑改名（这台自己也行）
   dct board login|logout|status     看板（board.metaclue.net）：有人点名本机的会话就送进去
   dct board post <频道> [--reply-to 编号] [--mention 地址]... [正文]
                    替这个会话在看板上发一条；没写正文就从标准输入读
