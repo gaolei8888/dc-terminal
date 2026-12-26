@@ -1607,6 +1607,15 @@ pub mod msg {
         t!(lang, en: format!("Connecting to {peer}…"), zh: format!("正在连接 {peer}…"))
     }
 
+    /// 看板上只剩别的电脑时，补的那一行本机写什么。
+    pub fn local_group_empty(lang: Lang) -> &'static str {
+        t!(
+            lang,
+            en: "this computer, no sessions · n new · p other project",
+            zh: "本机，还没有会话 · n 新建 · p 选别的项目",
+        )
+    }
+
     /// 看板上别的电脑那一组的组头：问不到它。
     pub fn remote_peer_offline(lang: Lang) -> &'static str {
         t!(lang, en: "offline", zh: "离线")
@@ -1732,11 +1741,12 @@ pub mod msg {
 
     /// 选择框里：对方的列表要不来（离线、没开远程操作）时，原因下面那一行。
     /// 多半是 `n`/`N` 按下时光标停在了别的电脑那一组上，所以把回本机的路说出来。
+    /// 说 `p` 不说「移到本机项目上」：`p` 不管看板上有哪些行都走得通。
     pub fn remote_pick_go_back(lang: Lang) -> &'static str {
         t!(
             lang,
-            en: "Esc to go back. To open one on this computer, move to one of its projects first, then press N",
-            zh: "按 Esc 返回。想在这台电脑上开，先把光标移到这台的项目上，再按 N",
+            en: "Esc to go back. To open one on this computer, press p there and pick a project",
+            zh: "按 Esc 返回。想在这台电脑上开，返回后按 p 选项目",
         )
     }
 

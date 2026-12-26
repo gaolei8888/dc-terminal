@@ -536,6 +536,8 @@ fn rows_for(
                             format!("✕ {}", msg::failed_count(lang, g.failed())),
                             danger(),
                         );
+                    } else if g.machine.is_none() && g.sessions.is_empty() {
+                        line.push(msg::local_group_empty(lang).into(), dim());
                     }
                 }
                 Some((_, si)) => {
@@ -2022,8 +2024,8 @@ mod tests {
         app.client = Some(router);
         app.remote.peers = vec![("mac".into(), PeerStatus::Online)];
         app.set_sessions(vec![on(REMOTE_BASE, "/r/work", "mac")]);
-        // 只有一个会话的组只占一行（组头和会话合成一行）。
-        app.list_state.select(Some(0));
+        // 第 0 行是补上来的本机空行；只有一个会话的组只占一行（组头和会话合成一行）。
+        app.list_state.select(Some(1));
         handle_key(&mut app, KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
         assert_eq!(app.message.text, "正在 mac 上开会话…");
         assert!(
@@ -2082,7 +2084,7 @@ mod tests {
         app.client = Some(router);
         app.remote.peers = vec![("mac".into(), PeerStatus::Online)];
         app.refresh_rows();
-        app.list_state.select(Some(0));
+        app.list_state.select(Some(1)); // 第 0 行是补上来的本机空行
         handle_key(&mut app, KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
         assert!(matches!(app.view, View::PickRemote(_)));
         // 等两份列表进了缓存。
@@ -2113,6 +2115,68 @@ mod tests {
                 .iter()
                 .any(|r| r.starts_with("mac Create") && r.contains("/r/b") && r.contains("claude"))
         ));
+    }
+
+    /// 本机 0 个会话、组里有一台离线的电脑：`n`/`N` 和 `p` 都要开在本机。
+    /// 以前看板上只剩那台电脑一行，三个键全进了它的选择框。
+    #[test]
+    fn with_no_local_sessions_new_ones_still_open_on_this_computer() {
+        let (router, seen) = test_support::router(
+            |req| match req {
+                Request::Profiles { .. } => Response::Profiles {
+                    entries: vec![crate::proto::ProfileEntry {
+                        name: "claude".into(),
+                        label: "Claude".into(),
+                        note: String::new(),
+                        status: crate::profile::ProfileStatus::Ready,
+                        secret: None,
+                        install: None,
+                        login: None,
+                        has_secret: false,
+                        backend_only: false,
+                        pairable: false,
+                    }],
+                    warnings: vec![],
+                },
+                Request::LastProfile { .. } => Response::LastProfile(Some("claude".into())),
+                Request::Create { .. } => Response::Created { id: 7 },
+                _ => Response::Ok,
+            },
+            |_| Response::Error(ErrorCode::RemoteUnavailable { peer: "mac".into() }),
+        );
+        let (mut app, dir) = App::test_app();
+        app.client = Some(router);
+        app.remote.peers = vec![("mac".into(), PeerStatus::Offline)];
+        app.set_sessions(vec![]);
+        let mut term = Terminal::new(TestBackend::new(100, 10)).unwrap();
+        term.draw(|f| draw(f, f.area(), &mut app)).unwrap();
+        let screen = raw_rows(&term).join("\n").replace(' ', "");
+        assert!(screen.contains("本机，还没有会话"), "{screen}");
+
+        let press = |app: &mut App, c| {
+            handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)).unwrap()
+        };
+        press(&mut app, 'N');
+        assert!(matches!(app.view, View::PickProfile { .. }), "N 挑本机的 agent");
+
+        app.view = View::Board;
+        press(&mut app, 'n');
+        assert!(matches!(app.view, View::Attached(7)), "n 直接开在本机");
+        assert!(seen
+            .local
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("Create")));
+
+        // 光标就算停在那台电脑上，`p` 选的本机项目也开在本机。
+        app.view = View::Board;
+        app.list_state.select(Some(1));
+        assert!(app.current_group().unwrap().machine.is_some());
+        let proj = std::path::PathBuf::from(real_dir(&dir, "proj"));
+        crate::ui::pin_project(&mut app, proj.clone());
+        assert!(matches!(app.view, View::PickProfile { .. }), "p 挑本机的 agent");
+        assert_eq!(app.current_dir(), proj);
     }
 
     /// 对方离线 / 没开远程操作：选择框说出原因和怎么回去，不能一直写着
