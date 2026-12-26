@@ -475,6 +475,12 @@ impl App {
         // 光标停在上面按 `n` 也能在那台电脑上开一个。
         self.groups
             .retain(|g| !g.sessions.is_empty() || g.machine.is_some());
+        // 屏幕上只剩别的电脑了：补一行本机的（启动目录），排在最前。没有这一行，
+        // 光标只能落在别的电脑上，`n`/`N` 就永远开不到这台来。
+        if !self.groups.is_empty() && self.groups.iter().all(|g| g.machine.is_some()) {
+            self.groups
+                .insert(0, super::view::empty_local_group(&self.start_dir, &self.profiles));
+        }
         for g in &mut self.groups {
             g.collapsed = collapsed.contains(&g.dir);
         }
@@ -690,6 +696,33 @@ mod tests {
         app.set_sessions(vec![]);
         assert!(app.groups.is_empty());
         assert!(app.list_state.selected().is_none());
+    }
+
+    /// 本机没有会话、组里有别的电脑：补一行本机的，光标默认落在它上面。
+    /// 本机一有会话它就让位；没有别的电脑时不补（空看板有自己的那句话）。
+    #[test]
+    fn a_local_row_stays_when_only_other_computers_are_left() {
+        let (mut app, dir) = App::test_app();
+        app.remote.peers = vec![("mac".into(), crate::ui::remote::PeerStatus::Offline)];
+        app.set_sessions(vec![]);
+        assert_eq!(app.groups.len(), 2);
+        assert_eq!(app.list_state.selected(), Some(0));
+        assert!(app.current_group().unwrap().machine.is_none());
+        assert_eq!(app.current_dir(), super::super::view::canon(dir.path()));
+
+        // 它不是用户摆上来的：不往保存的项目里写，`x` 也拿不掉。
+        crate::ui::pin_cursor_group(&mut app);
+        assert!(app.pinned.is_empty());
+        assert!(!crate::ui::unpin_current(&mut app));
+
+        app.set_sessions(vec![sess(1, "/w/a")]);
+        let names: Vec<&str> = app.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["a", "mac"], "本机有会话了，补的那一行让位");
+        assert_eq!(app.selected_session().map(|s| s.id), Some(1));
+
+        // 最后一个本机会话没了：光标回到本机这一行，不掉到别的电脑上。
+        app.set_sessions(vec![]);
+        assert!(app.current_group().unwrap().machine.is_none());
     }
 
     /// 主循环每轮拿到新的会话列表时走这条路。存在的理由是「赋值 + 重算」

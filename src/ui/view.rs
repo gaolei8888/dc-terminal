@@ -1123,6 +1123,15 @@ impl ProjectGroup {
         self.first_live().is_some()
     }
 
+    /// `x` 拿不拿得掉：本机的、pin 着的、没有在跑的会话。空组不算——看板上
+    /// 唯一的本机空组是补上来的那一行（`empty_local_group`），拿掉了还会回来。
+    pub fn can_unpin(&self) -> bool {
+        self.machine.is_none()
+            && self.pinned
+            && !self.sessions.is_empty()
+            && !self.has_live_session()
+    }
+
     /// 这个项目里有几个会话出错了。组头上要用红字点出来——
     /// 会话静默失败是 dct 最贵的失败模式。
     pub fn failed(&self) -> usize {
@@ -1189,6 +1198,20 @@ pub(crate) fn group_sessions(
         }
     }));
     groups
+}
+
+/// 本机一个会话都没有、看板上却有别的电脑时，补在最前面的那一行：启动目录，
+/// 空组（见 `App::refresh_rows`）。
+///
+/// 算作 pinned，理由同别的电脑的组：光标落上去时不该替用户把启动目录存成项目。
+/// 所以 `x` 那边要另外认出它（`ProjectGroup::can_unpin`）。
+pub(crate) fn empty_local_group(
+    start_dir: &Path,
+    profiles: &BTreeMap<String, String>,
+) -> ProjectGroup {
+    group_local_sessions(&[], &[start_dir.display().to_string()], profiles)
+        .pop()
+        .expect("一条 pinned 必得一个组")
 }
 
 /// 本机会话的分组，规则见 `group_sessions`。
