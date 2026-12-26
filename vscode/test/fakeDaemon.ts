@@ -58,7 +58,7 @@ export async function startFakeDaemon(initial: FakeOptions = {}): Promise<FakeDa
     const answer = (request: unknown): unknown => {
       const custom = options.reply?.(request);
       if (custom !== undefined) return custom;
-      if (request === "Hello") return { Hello: { protocol: options.protocol ?? 28 } };
+      if (request === "Hello") return { Hello: { protocol: options.protocol ?? 29 } };
       if (request === "Instance") return { Instance: { id: options.instance ?? 7 } };
       if (request === "List") return { Sessions: [] };
       return { Error: { BadRequest: "unrecognised in fake daemon" } };

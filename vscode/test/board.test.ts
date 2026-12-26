@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BoardProvider, groupSessions, sessionLabel, stateIcon } from "../src/board";
 import { DaemonDownError, DaemonError, Emitter, InstanceChangedError, MismatchError, TimeoutError, type ConnState, type DaemonConnection } from "../src/daemon";
 import * as vscode from "vscode";
-import type { Request, Response, SessionInfo, SessionState } from "../src/protocol";
+import { PROTOCOL_VERSION, type Request, type Response, type SessionInfo, type SessionState } from "../src/protocol";
 
 const s = (id: number, dir: string, last: number, extra: Partial<SessionInfo> = {}): SessionInfo => ({
   id, profile: "claude", dir, state: "Idle", activity: "", is_agent: true, last_active_ms: last, ...extra,
@@ -200,13 +200,13 @@ describe("BoardProvider", () => {
 
   it("a daemon newer than the extension: row says update the extension, no restart action", async () => {
     const c = new FakeConn();
-    c.failWith = new MismatchError(29);
-    c.st = { kind: "mismatch", daemon: 29 };
+    c.failWith = new MismatchError(PROTOCOL_VERSION + 1);
+    c.st = { kind: "mismatch", daemon: PROTOCOL_VERSION + 1 };
     const b = new BoardProvider(asConn(c));
     b.start();
     await flush();
     const item = b.getTreeItem(b.getChildren()[0]!);
-    expect(String(item.label)).toMatch(/29/);
+    expect(String(item.label)).toContain(String(PROTOCOL_VERSION + 1));
     expect(String(item.label)).toMatch(/更新|update/i);
     expect(item.command).toBeUndefined();
     b.dispose();
