@@ -1,7 +1,7 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, HighlightSpacing, List, ListItem, Paragraph};
+use ratatui::widgets::{Block, Borders, HighlightSpacing, List, ListItem, Paragraph, Wrap};
 
 use super::app::App;
 use super::view::is_plain_key;
@@ -18,6 +18,7 @@ use super::view::{RemotePick, View};
 use super::widgets::Msg;
 use ratatui::widgets::ListState;
 use crate::i18n::{msg, text, Key};
+use crate::proto::ErrorCode;
 
 /// `▶ ` 那个高亮记号占的列数。
 const SYMBOL_COLS: usize = 2;
@@ -793,10 +794,25 @@ pub(crate) fn draw_remote_pick(f: &mut Frame, area: Rect, app: &mut App) {
     let title = msg::remote_pick_title(lang, &pick.peer, pick.dir.as_deref());
     let body = super::widgets::header(f, area, &title, dim());
     match remote_pick_rows(app, &pick) {
-        None => f.render_widget(
-            Paragraph::new(msg::remote_pick_loading(lang, &pick.peer)),
-            body,
-        ),
+        None => {
+            // 列表还没来，先看是「在路上」还是「来不了」：来不了还说「正在要」，
+            // 用户只会一直等下去。后台照样在重试，对方一回来列表就自己出现。
+            let why = match app.client.as_ref().and_then(|r| r.status(&pick.peer)) {
+                Some(PeerStatus::Offline) => Some(ErrorCode::RemoteUnavailable {
+                    peer: pick.peer.clone(),
+                }),
+                Some(PeerStatus::ControlOff) => Some(ErrorCode::RemoteControlOff),
+                Some(PeerStatus::Connecting | PeerStatus::Online) | None => None,
+            };
+            let lines = match why {
+                Some(code) => vec![
+                    Line::from(msg::error(lang, &code)),
+                    Line::from(msg::remote_pick_go_back(lang)),
+                ],
+                None => vec![Line::from(msg::remote_pick_loading(lang, &pick.peer))],
+            };
+            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), body)
+        }
         Some(rows) if rows.is_empty() && pick.dir.is_none() => f.render_widget(
             Paragraph::new(msg::remote_pick_no_projects(lang, &pick.peer)),
             body,
@@ -2097,6 +2113,52 @@ mod tests {
                 .iter()
                 .any(|r| r.starts_with("mac Create") && r.contains("/r/b") && r.contains("claude"))
         ));
+    }
+
+    /// 对方离线 / 没开远程操作：选择框说出原因和怎么回去，不能一直写着
+    /// 「正在要列表」；对方回来了，列表自己出现。
+    #[test]
+    fn the_remote_picker_says_why_when_no_list_can_come() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let mode = std::sync::Arc::new(AtomicU8::new(0));
+        let m = mode.clone();
+        let (mut router, _seen) = test_support::router(
+            |_| Response::Ok,
+            move |req| match (m.load(Ordering::SeqCst), req) {
+                (0, _) => Response::Error(ErrorCode::RemoteUnavailable { peer: "mac".into() }),
+                (1, _) => Response::Error(ErrorCode::RemoteControlOff),
+                (_, Request::Projects) => Response::Projects {
+                    recent: vec!["/r/a".into()],
+                    pinned: vec![],
+                },
+                (_, Request::List) => Response::Sessions(vec![]),
+                _ => Response::Ok,
+            },
+        );
+        router.set_peers(&["mac".to_string()]);
+        let (mut app, _dir) = App::test_app();
+        app.client = Some(router);
+        open_remote(&mut app, "mac".into(), KeyCode::Char('N'));
+
+        // 等画面上出现某句话；CJK 字后面那一格是空白，比之前先洗掉。
+        let shows = |app: &mut App, want: &str| {
+            let mut last = String::new();
+            let ok = crate::client::wait_up_to(std::time::Duration::from_secs(5), || {
+                let mut term = Terminal::new(TestBackend::new(100, 10)).unwrap();
+                term.draw(|f| draw_remote_pick(f, f.area(), app)).unwrap();
+                last = raw_rows(&term).join("\n").replace(' ', "");
+                last.contains(want)
+            });
+            assert!(ok, "没等到 {want:?}：{last}");
+            last
+        };
+        let off = shows(&mut app, "可能不在线");
+        assert!(off.contains("Esc") && !off.contains("要列表"), "{off}");
+        mode.store(1, Ordering::SeqCst);
+        let ctl = shows(&mut app, "没开远程操作");
+        assert!(ctl.contains("Esc") && !ctl.contains("要列表"), "{ctl}");
+        mode.store(2, Ordering::SeqCst);
+        shows(&mut app, "/r/a");
     }
 
     // —— 一组一行、列对齐、选中行 ——

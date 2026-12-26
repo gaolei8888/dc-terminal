@@ -1730,6 +1730,16 @@ pub mod msg {
         )
     }
 
+    /// 选择框里：对方的列表要不来（离线、没开远程操作）时，原因下面那一行。
+    /// 多半是 `n`/`N` 按下时光标停在了别的电脑那一组上，所以把回本机的路说出来。
+    pub fn remote_pick_go_back(lang: Lang) -> &'static str {
+        t!(
+            lang,
+            en: "Esc to go back. To open one on this computer, move to one of its projects first, then press N",
+            zh: "按 Esc 返回。想在这台电脑上开，先把光标移到这台的项目上，再按 N",
+        )
+    }
+
     /// 选择框里：对方一个项目都没有。远程只能开在对方已有的项目里。
     pub fn remote_pick_no_projects(lang: Lang, peer: &str) -> String {
         t!(
