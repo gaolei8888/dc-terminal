@@ -145,7 +145,18 @@ fn spawn_dct_in_pty(
             Ok(())
         });
     }
-    let child = cmd.spawn().expect("拉不起 dct");
+    // 刚复制出来的可执行文件，另一条测试正好在 fork 时会短暂继承它的写句柄，
+    // Linux 就报 ETXTBSY（"Text file busy"）。等对方 exec 完就好，重试即可。
+    let mut tries = 0;
+    let child = loop {
+        match cmd.spawn() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => break r.expect("拉不起 dct"),
+        }
+    };
     // 父进程这份 slave 没用了，早点还掉：留着它，子进程死后 master 读不到 EOF，
     // 下面那条 drain 线程就永远挂着。
     unsafe { libc::close(slave) };

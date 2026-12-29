@@ -335,10 +335,16 @@ pub(crate) fn short_path(p: &str) -> String {
 /// 就是），**绝不能是 canon 过的路径**：macOS 上那会把用户敲的 `/tmp/x`
 /// 显示成 `/private/tmp/x`。
 pub(crate) fn project_label(name: &str, parent: &str, cols: usize) -> String {
+    // Windows 的路径两种斜杠都有；Unix 上 `\` 是合法的文件名字符，不能当分隔。
+    let seps: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    project_label_with(name, parent, cols, seps)
+}
+
+fn project_label_with(name: &str, parent: &str, cols: usize, seps: &[char]) -> String {
     if display_width(name) > cols {
         return truncate(name, cols);
     }
-    let comps: Vec<&str> = parent.split('/').filter(|s| !s.is_empty()).collect();
+    let comps: Vec<&str> = parent.split(seps).filter(|s| !s.is_empty()).collect();
     let absolute = parent.starts_with('/');
     let mut best = name.to_string();
     for n in 1..=comps.len() {
@@ -564,6 +570,17 @@ mod tests {
     }
 
     /// 名字自己就超宽时只截名字：贴父目录只会把用来认项目的那部分挤得更短。
+    /// Windows 的父目录用 `\` 分段；以前只认 `/`，两个同名项目并排时
+    /// 一段父目录都贴不上，认不出哪个是哪个。
+    #[test]
+    fn project_label_splits_windows_paths() {
+        let win = ['/', '\\'];
+        assert_eq!(project_label_with("web", r"C:\w\one", 8, &win), "one/web");
+        assert_eq!(project_label_with("web", r"C:\w\one", 20, &win), "C:/w/one/web");
+        // Unix 上反斜杠是名字的一部分，不切开。
+        assert_eq!(project_label_with("web", r"/w/a\b", 8, &['/']), r"a\b/web");
+    }
+
     #[test]
     fn project_label_truncates_the_name_rather_than_the_parent() {
         // `truncate` 补的那个 `…` 会让结果比 max 多出一列（既有行为），

@@ -54,10 +54,10 @@ jobs:
           # 交叉编译在这儿是安全的：runner 上的 Xcode SDK 两个架构都带，
           # `cc` 给 apple-darwin 目标会自己加 `-arch x86_64`。
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-15
             archive: tar.gz
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             archive: tar.gz
           # Windows 上发的是 msvc 而不是本地开发用的 gnu。依赖树里一行 C 都
           # 没有（TLS 走系统自带的 schannel，见 Cargo.toml），所以 runner 自带

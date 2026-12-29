@@ -19,13 +19,15 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # 正常几分钟跑完。有测试卡死时早点停，别占满 GitHub 默认的 6 小时。
+    timeout-minutes: 30
     strategy:
       # 一个平台挂了也要看到另外两个的结果——「只在 Windows 上挂」本身就是线索。
       fail-fast: false
       matrix:
         # 跟 release.yml 出包的平台对齐：Linux 用 22.04（出包也在这儿），
         # macOS 用 Apple Silicon，Windows 走 msvc。
-        os: [ubuntu-22.04, macos-14, windows-latest]
+        os: [ubuntu-22.04, macos-15, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - name: 装工具链

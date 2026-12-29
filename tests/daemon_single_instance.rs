@@ -2,6 +2,11 @@
 //!
 //! 以前第二个 `dct daemon` 起来时会先把 socket 文件删掉再 bind：老的那个
 //! 照样活着、会话照样跑，可界面、命令行、VS Code 谁也连不上它了。
+//!
+//! 只在 Unix 上成立：Windows 那边没有这把锁，第二个守护进程照旧会接管
+//! socket（见 `src/sys/ipc.rs` 里 Windows 的 `claim`）。在那边跑，等第二个
+//! 进程自己退出的那条会永远等下去。
+#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

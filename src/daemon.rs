@@ -3807,7 +3807,8 @@ mod tests {
         let mut got = 0;
         for info in mgr.list() {
             let text = mgr.screen_text_for_test(info.id);
-            if info.dir.ends_with("/a") {
+            // 按路径的最后一段比，不按 "/a" 比：Windows 上分隔符是反斜杠。
+            if Path::new(&info.dir).ends_with("a") {
                 assert!(text.contains("dct 重启完了"), "{text:?}");
                 got += 1;
             } else {

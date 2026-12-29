@@ -159,7 +159,7 @@ Node 运行时 95 MB，`claude` 那个 npm 包自己 416 MB，Windows 上没有 
 - **Linux 只发 x86_64，而且 glibc 要 2.35 以上**——包是在 Ubuntu 22.04 上编的。
   Ubuntu 20.04 起不来，报的还是一句跟 dct 毫无关系的动态链接错误。树莓派这类
   ARM 板子没有现成的包。
-- **macOS 更老的没测过。** Apple Silicon 天然是 11 起；Intel 那份是在 macOS 14
+- **macOS 更老的没测过。** Apple Silicon 天然是 11 起；Intel 那份是在 macOS 15
   的 SDK 上交叉编出来的，构建里没有钉最低版本，所以 12 以下算未知，不算「不行」。
 - **git 是必需的，不是可选的。** 每轮对话前的快照靠它，而撤销正是 dct 敢让
   agent 关掉权限确认的全部理由。
