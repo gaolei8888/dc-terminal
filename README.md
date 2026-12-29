@@ -190,7 +190,7 @@ and the transcripts — and those grow: `~/.claude` reached 185 MB in a week her
   Ubuntu 22.04). Ubuntu 20.04 won't start, and the error it prints is a dynamic
   linker message with nothing to do with dct. No prebuilt package for ARM boards.
 - **Older macOS is untested, not ruled out.** Apple Silicon is 11+ by
-  construction; the Intel build is cross-compiled against the macOS 14 SDK with
+  construction; the Intel build is cross-compiled against the macOS 15 SDK with
   no deployment target pinned, so below 12 is unknown territory.
 - **git is required, not optional** — the pre-turn snapshot is built on it, and
   that snapshot is the whole reason dct dares turn permission prompts off.
