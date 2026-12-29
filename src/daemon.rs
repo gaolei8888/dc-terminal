@@ -243,6 +243,10 @@ pub(crate) fn run_with_hooks(
 
     // 留言和远程调用共用这一个收件口：远程调用经它走同一个 `handle`
     // （`Origin::Remote`），所以 `handle` 要的那些长活状态要先建好。
+    let load = agent_sampler(profiles_dir.clone(), secrets.clone());
+    // 先读一次垫着：否则重启后头一个来问的电脑什么都拿不到，会把这台当成
+    // 版本旧。
+    load.latest();
     let mesh_inbox: Arc<dyn crate::mesh::deliver::Inbox> = Arc::new(MeshInbox {
         local: crate::mesh::deliver::LocalInbox::new(mgr.clone()),
         mgr: mgr.clone(),
@@ -255,6 +259,7 @@ pub(crate) fn run_with_hooks(
         pairs: pairs.clone(),
         live: live.clone(),
         me: std::sync::OnceLock::new(),
+        load,
     });
     // 多电脑：secrets 里有中转令牌才起。起在自己的线程上（`link::spawn`），
     // 续期也在那条线程上——**不在下面那个 200ms 的 tick 里做任何网络 IO**。
@@ -2029,6 +2034,50 @@ struct MeshInbox {
     live: Arc<crate::live::LiveState>,
     /// 这台电脑自己的 endpoint（授权表里不给自己发证），第一次用时从钥匙算。
     me: std::sync::OnceLock<String>,
+    /// 负载和装好的 agent。两样都要起进程或遍历 PATH，而问它的人攥着 `Mesh`
+    /// 锁，所以一起缓存、后台刷新。项目清单只是读内存，每次现取。
+    load: AgentSampler,
+}
+
+type AgentSampler = crate::sys::load::Sampler<(crate::sys::load::MachineLoad, Vec<String>)>;
+
+fn agent_sampler(profiles_dir: PathBuf, secrets: Arc<Mutex<SecretStore>>) -> AgentSampler {
+    crate::sys::load::Sampler::new(
+        Arc::new(std::time::Instant::now),
+        Arc::new(move || {
+            let (all, _) = all_profiles(&profiles_dir);
+            // 先把有没有密钥问完就放锁：下面要遍历 PATH。
+            let keyed: std::collections::HashSet<String> = {
+                let sec = recover(secrets.lock());
+                all.iter()
+                    .filter(|p| sec.get(&p.name).is_some())
+                    .map(|p| p.name.clone())
+                    .collect()
+            };
+            let agents = ready_agents(&all, &|n| keyed.contains(n), &command_exists);
+            (crate::sys::load::read_machine(), agents)
+        }),
+    )
+}
+
+/// 现在就能开会话的 agent 名。
+fn ready_agents(
+    all: &[crate::profile::Profile],
+    has_secret: &dyn Fn(&str) -> bool,
+    installed: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    all.iter()
+        .filter(|p| p.is_agent && !p.backend_only)
+        .filter(|p| {
+            matches!(
+                // 语言只影响「缺哪个依赖」里的显示名，这里不看。
+                status_of(p, all, has_secret(&p.name), installed, crate::i18n::Lang::En),
+                crate::profile::ProfileStatus::Ready
+            )
+        })
+        .take(crate::mesh::deliver::MAX_LOAD_LIST)
+        .map(|p| p.name.clone())
+        .collect()
 }
 
 impl MeshInbox {
@@ -2077,6 +2126,20 @@ impl crate::mesh::deliver::Inbox for MeshInbox {
 
     fn draining(&self) -> bool {
         self.local.draining()
+    }
+
+    fn load(&self) -> Option<crate::proto::PeerLoad> {
+        let (machine, agents) = self.load.latest()?;
+        Some(crate::proto::PeerLoad {
+            machine,
+            projects: self
+                .projects()
+                .iter()
+                .take(crate::mesh::deliver::MAX_LOAD_LIST)
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            agents,
+        })
     }
 
     fn remote_call(&self, from: &str, req: Request) -> Response {
@@ -5157,8 +5220,50 @@ mod tests {
             pairs: test_pairs(),
             live: test_live(),
             me: std::sync::OnceLock::new(),
+            load: crate::sys::load::Sampler::new(
+                Arc::new(std::time::Instant::now),
+                Arc::new(|| (Default::default(), vec!["claude".into()])),
+            ),
         };
         (inbox, me_ep, profiles_dir)
+    }
+
+    /// 头一次问还没读到：回 `None`，不拿空清单冒充「一个都没装」。
+    #[test]
+    fn mesh_inbox_load_is_the_sample_plus_the_projects() {
+        use crate::mesh::deliver::Inbox;
+        let home = tempfile::tempdir().unwrap();
+        let (inbox, _, _p) = mesh_inbox(home.path(), true);
+        assert_eq!(inbox.load(), None);
+        inbox.load.wait();
+        let got = inbox.load().unwrap();
+        assert_eq!(got.agents, ["claude"]);
+        let want: Vec<String> = inbox
+            .projects()
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(got.projects, want);
+    }
+
+    #[test]
+    fn only_ready_agents_are_reported() {
+        let p = |name: &str, cmd: &str, extra: &str| {
+            toml::from_str::<crate::profile::Profile>(&format!(
+                "name = \"{name}\"\ncommand = [\"{cmd}\"]\nidle_pattern = \"x\"\n{extra}"
+            ))
+            .unwrap()
+        };
+        let all = vec![
+            p("good", "here", "is_agent = true"),
+            p("gone", "absent", "is_agent = true"),
+            p("shellish", "here", "is_agent = false"),
+            p("backend", "here", "is_agent = true\nbackend_only = true"),
+            p("keyless", "here", "is_agent = true\n[secret]\nenv = \"K\""),
+            p("keyed", "here", "is_agent = true\n[secret]\nenv = \"K\""),
+        ];
+        let got = ready_agents(&all, &|n| n == "keyed", &|c| c == "here");
+        assert_eq!(got, ["good", "keyed"]);
     }
 
     #[test]

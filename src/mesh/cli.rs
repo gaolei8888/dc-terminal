@@ -742,6 +742,7 @@ mod tests {
             os: "linux".into(),
             sessions: vec![],
             tentacles: vec![],
+            load: None,
         }];
         let sc = Script::new(vec![Response::Mesh(v), Response::MeshPeers(list)]);
         let (mut out, mut err) = (vec![], vec![]);
@@ -881,6 +882,7 @@ mod tests {
                 os: "macos".into(),
                 sessions: vec![],
                 tentacles: vec![],
+                load: None,
             },
             PeerView {
                 name: "公司Windows".into(),
@@ -892,6 +894,7 @@ mod tests {
                     dir: r"C:\w\dc-terminal".into(),
                 }],
                 tentacles: vec!["iPhone 镜像".into(), "摄像头".into()],
+                load: None,
             },
             PeerView {
                 name: "老笔记本".into(),
@@ -899,6 +902,7 @@ mod tests {
                 os: String::new(),
                 sessions: vec![],
                 tentacles: vec![],
+                load: None,
             },
         ];
         let sc = Script::new(vec![Response::Mesh(v), Response::MeshPeers(list)]);

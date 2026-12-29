@@ -1,7 +1,7 @@
 // dct 守护进程的 JSON-lines 协议（src/proto.rs、session.rs、pty.rs、git.rs 的 TS 镜像）。
 // serde 外部标签：单元变体是裸字符串，其余是 {变体名: 内容}。
 
-export const PROTOCOL_VERSION = 29;
+export const PROTOCOL_VERSION = 30;
 
 export type SessionState = "Working" | "Asking" | "Idle" | "Stopped" | "Failed" | "Unknown";
 
@@ -99,6 +99,25 @@ export interface PeerView {
   os: string;
   sessions: SessionBrief[];
   tentacles: string[];
+  /** 没有 = 那台的 dct 旧，或者它还没读到过。 */
+  load?: PeerLoad;
+}
+
+/** `src/proto.rs` `PeerLoad`。读不到的项是 `null`，不猜。 */
+export interface PeerLoad {
+  machine: MachineLoad;
+  projects: string[];
+  agents: string[];
+}
+
+/** `src/sys/load.rs` `MachineLoad`。 */
+export interface MachineLoad {
+  arch: string;
+  cores: number | null;
+  mem_total_mb: number | null;
+  mem_free_percent: number | null;
+  load_percent: number | null;
+  gpu: { name: string; busy_percent: number | null } | null;
 }
 
 /** 一条留言的下场（`src/proto.rs` `SendOutcome`）。 */
