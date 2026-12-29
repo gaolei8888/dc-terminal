@@ -954,6 +954,7 @@ mod tests {
         (d, p)
     }
 
+    #[cfg(unix)] // 要靠 `process_cmdline` 认出自己起的进程，Windows 上读不到
     #[test]
     fn start_status_stop_cycle_touches_only_its_own_process() {
         let (_d, paths) = tmp();
@@ -1030,6 +1031,7 @@ mod tests {
         assert!(!paths.pid.exists());
     }
 
+    #[cfg(unix)] // 要靠 `process_cmdline` 认出自己起的进程，Windows 上读不到
     #[test]
     fn low_memory_refuses_and_unknown_memory_does_not() {
         let (_d, paths) = tmp();
@@ -1056,6 +1058,7 @@ mod tests {
         pid
     }
 
+    #[cfg(unix)] // 要靠 `process_cmdline` 认出自己起的进程，Windows 上读不到
     #[test]
     fn a_pid_file_with_a_dead_pid_is_cleaned_up_by_down_and_replaced_by_up() {
         let (_d, paths) = tmp();
@@ -1082,6 +1085,7 @@ mod tests {
         down(&jc, &paths, &deps(PLENTY)).unwrap();
     }
 
+    #[cfg(unix)] // 要靠 `process_cmdline` 认出自己起的进程，Windows 上读不到
     #[test]
     fn a_live_pid_with_a_different_command_line_is_not_killed() {
         let (_d, paths) = tmp();
@@ -1117,6 +1121,7 @@ mod tests {
         other.wait().unwrap();
     }
 
+    #[cfg(unix)] // 要靠 `process_cmdline` 认出自己起的进程，Windows 上读不到
     #[test]
     fn concurrent_starters_spawn_exactly_one_server() {
         let (_d, paths) = tmp();
@@ -1160,6 +1165,7 @@ mod tests {
             .is_none());
     }
 
+    #[cfg(unix)] // 要靠 `process_cmdline` 认出自己起的进程，Windows 上读不到
     #[test]
     fn a_start_that_times_out_reports_it_and_leaves_the_process_to_down() {
         let (_d, paths) = tmp();
