@@ -2755,6 +2755,19 @@ mod tests {
  Enter to select · Esc to go back
 ";
 
+    /// 首次启动选配色的框。选项和最后一行抄自 2026-12-26 本机用空配置起的
+    /// claude 2.1.358；中间那段代码预览省掉了——判定只看最后一行。
+    const CLAUDE_THEME_PICKER: &str = "\
+ Choose the text style that looks best with your terminal
+ To change this later, run /theme
+
+ ❯ ✔ Auto (match terminal)
+   Dark mode
+   Light mode
+
+ ↑/↓ to navigate · enter to continue · ctrl+t to disable highlighting
+";
+
     fn classify_with(name: &str, text: &str) -> Option<SessionState> {
         let p = crate::profile::Profile::builtin(name).unwrap();
         classify(
@@ -2818,12 +2831,29 @@ mod tests {
         }
     }
 
+    /// 选配色的框也是在等你。后半句（`ctrl+t …`）不一定有，两种都认。
+    #[test]
+    fn a_claude_family_theme_picker_is_asking() {
+        let short = CLAUDE_THEME_PICKER.replace(" · ctrl+t to disable highlighting", "");
+        assert_ne!(short, CLAUDE_THEME_PICKER);
+        for name in ["claude", "deepseek", "glm", "kimi", "qwen-api"] {
+            for screen in [CLAUDE_THEME_PICKER, short.as_str()] {
+                assert_eq!(
+                    classify_with(name, screen),
+                    Some(SessionState::Asking),
+                    "{name}：停在选配色框上的会话是在等人：{screen:?}"
+                );
+            }
+        }
+    }
+
     /// 选择框的底栏被 agent 引用（独占一行也一样），下面压着活的输入框：不是等人。
     #[test]
     fn the_select_footer_quoted_above_a_live_prompt_is_not_asking() {
         for footer in [
             "Enter to select · ↑/↓ to navigate · Esc to cancel",
             "Enter to select · Esc to go back",
+            "↑/↓ to navigate · enter to continue · ctrl+t to disable highlighting",
         ] {
             let quoted = format!("● 底栏写着：\n {footer}\n");
             assert_eq!(
