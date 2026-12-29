@@ -6378,14 +6378,17 @@ mod web_tests {
             std::net::TcpStream::connect(addr).is_ok(),
             "开了之后该连得上 {addr}"
         );
+        let closed = recover(web.lock()).as_ref().unwrap().closed_flag();
 
         assert!(matches!(
             web_disable(Some(&web)),
             Response::Web(WebInfo { on: false, .. })
         ));
+        // 不从外面再连一次：端口一放掉，并行的别的测试可能马上绑上去
+        // （见 `web::Server::closed`）。
         assert!(
-            std::net::TcpStream::connect(addr).is_err(),
-            "关了之后不该还连得上 {addr}"
+            closed.load(std::sync::atomic::Ordering::SeqCst),
+            "关了之后监听套接字还在：{addr}"
         );
     }
 
