@@ -42,6 +42,11 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
             archive: tar.gz
+          # ARM 的 Linux（DGX Spark 这类机器）在 ARM runner 上原生编，不做
+          # 交叉编译。同样挑 22.04，理由同上。
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            archive: tar.gz
           # 两个 macOS 目标都在 Apple Silicon 的 runner 上编，Intel 那份靠
           # 交叉编译，**不是**去 macos-13 上原生编。
           #

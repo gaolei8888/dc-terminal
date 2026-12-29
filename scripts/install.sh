@@ -80,11 +80,6 @@ detect_target() {
 		arm64 | aarch64) arch_part=aarch64 ;;
 		*) return 0 ;;
 	esac
-	# ARM 的 Linux 现在没有预编译包（教室里没见过），认出来了也没得下。
-	# 与其下一个 404 回来，不如在这里就承认没有。
-	if [ "$os_part" = unknown-linux-gnu ] && [ "$arch_part" = aarch64 ]; then
-		return 0
-	fi
 	printf '%s-%s' "$arch_part" "$os_part"
 }
 

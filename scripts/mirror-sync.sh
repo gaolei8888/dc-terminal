@@ -32,9 +32,10 @@ OUT=./mirror
 TAG=
 BASE=
 
-# 四个平台包 + 校验和文件。名字里**故意不带版本号**，这是 release.yml 的
+# 五个平台包 + 校验和文件。名字里**故意不带版本号**，这是 release.yml 的
 # 设计：镜像端发新版 = 覆盖同名文件，学生那条命令永远不变。
 ASSETS='dct-x86_64-unknown-linux-gnu.tar.gz
+dct-aarch64-unknown-linux-gnu.tar.gz
 dct-x86_64-apple-darwin.tar.gz
 dct-aarch64-apple-darwin.tar.gz
 dct-x86_64-pc-windows-msvc.zip'
