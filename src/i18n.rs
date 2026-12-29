@@ -2710,6 +2710,38 @@ pub mod msg {
         t!(lang, en: "    no sessions open".to_string(), zh: "    没有开着的会话".to_string())
     }
 
+    pub fn mesh_load_cores(lang: Lang, n: u32) -> String {
+        let s = if n == 1 { "" } else { "s" };
+        t!(lang, en: format!("{n} core{s}"), zh: format!("{n} 核"))
+    }
+
+    pub fn mesh_load_memory_free(lang: Lang, percent: u8) -> String {
+        t!(lang, en: format!("{percent}% memory free"), zh: format!("内存空闲 {percent}%"))
+    }
+
+    pub fn mesh_load_busy(lang: Lang, percent: u32) -> String {
+        t!(lang, en: format!("load {percent}%"), zh: format!("负载 {percent}%"))
+    }
+
+    /// 对方报了负载，但一项都没读到。
+    pub fn mesh_load_unknown(lang: Lang) -> String {
+        t!(lang, en: "    load unknown".to_string(), zh: "    负载不知道".to_string())
+    }
+
+    /// 在线的别的电脑没报负载。
+    pub fn mesh_load_needs_update(lang: Lang) -> String {
+        t!(
+            lang,
+            en: "    load unknown (that computer's dct needs an update)".to_string(),
+            zh: "    负载不知道（那台的 dct 要升级）".to_string(),
+        )
+    }
+
+    /// 这台电脑的后台刚起来，还没读完。
+    pub fn mesh_load_not_read_yet(lang: Lang) -> String {
+        t!(lang, en: "    load not read yet".to_string(), zh: "    负载还没读到".to_string())
+    }
+
     pub fn mesh_tentacles_line(lang: Lang, tentacles: &[String]) -> String {
         t!(
             lang,
