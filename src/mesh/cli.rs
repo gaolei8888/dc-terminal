@@ -447,6 +447,7 @@ fn print_peers(out: &mut dyn Write, lang: Lang, v: &MeshView, list: &[PeerView])
         if !p.online {
             continue;
         }
+        let _ = writeln!(out, "{}", load_line(lang, p.load.as_ref(), is_me));
         if p.sessions.is_empty() {
             let _ = writeln!(out, "{}", msg::mesh_no_sessions(lang));
         }
@@ -463,6 +464,41 @@ fn print_peers(out: &mut dyn Write, lang: Lang, v: &MeshView, list: &[PeerView])
                 )
             );
         }
+    }
+}
+
+/// 这台电脑有多忙，一行。读不到的项整个略掉。
+fn load_line(lang: Lang, load: Option<&crate::proto::PeerLoad>, is_me: bool) -> String {
+    let Some(l) = load else {
+        // 自己这台跟后台同一个版本，没有只能是还没读完；别人没有多半是旧版。
+        return if is_me {
+            msg::mesh_load_not_read_yet(lang)
+        } else {
+            msg::mesh_load_needs_update(lang)
+        };
+    };
+    let m = &l.machine;
+    let mut parts = Vec::new();
+    if let Some(n) = m.cores {
+        parts.push(msg::mesh_load_cores(lang, n));
+    }
+    if let Some(p) = m.mem_free_percent {
+        parts.push(msg::mesh_load_memory_free(lang, p));
+    }
+    if let Some(p) = m.load_percent {
+        parts.push(msg::mesh_load_busy(lang, p));
+    }
+    if let Some(g) = &m.gpu {
+        let name = c(&g.name);
+        parts.push(match g.busy_percent {
+            Some(p) => format!("{name} {p}%"),
+            None => name,
+        });
+    }
+    if parts.is_empty() {
+        msg::mesh_load_unknown(lang)
+    } else {
+        format!("    {}", parts.join(" · "))
     }
 }
 
@@ -742,6 +778,7 @@ mod tests {
             os: "linux".into(),
             sessions: vec![],
             tentacles: vec![],
+            load: None,
         }];
         let sc = Script::new(vec![Response::Mesh(v), Response::MeshPeers(list)]);
         let (mut out, mut err) = (vec![], vec![]);
@@ -868,6 +905,80 @@ mod tests {
     /// `dct peers` 的详情：每台一行带系统，在线的下面列会话和触手，不在线
     /// 的只有名字。
     #[test]
+    fn peers_shows_how_busy_each_online_computer_is() {
+        use crate::proto::PeerLoad;
+        use crate::sys::load::{Gpu, MachineLoad};
+        let peer = |name: &str, online: bool, load: Option<MachineLoad>| PeerView {
+            name: name.into(),
+            online,
+            os: String::new(),
+            sessions: vec![],
+            tentacles: vec![],
+            load: load.map(|machine| PeerLoad {
+                machine,
+                ..Default::default()
+            }),
+        };
+        let full = MachineLoad {
+            arch: "aarch64".into(),
+            cores: Some(20),
+            mem_total_mb: Some(122_000),
+            mem_free_percent: Some(68),
+            load_percent: Some(3),
+            gpu: Some(Gpu {
+                name: "NVIDIA GB10".into(),
+                busy_percent: Some(0),
+            }),
+        };
+        let some = MachineLoad {
+            cores: Some(1),
+            gpu: Some(Gpu {
+                name: "\x1b[31mRTX\u{202e}".into(),
+                busy_percent: None,
+            }),
+            ..Default::default()
+        };
+        let list = vec![
+            peer("本机", true, None),
+            peer("gb10", true, Some(full)),
+            peer("win", true, Some(some)),
+            peer("blank", true, Some(MachineLoad::default())),
+            peer("old", true, None),
+            peer("off", false, None),
+        ];
+        let mut v = view(true, &[("本机", true)]);
+        v.members[0].is_me = true;
+        v.members[0].name = "本机".into();
+        let run = |lang| {
+            let mut out = vec![];
+            print_peers(&mut out, lang, &v, &list);
+            s(&out)
+        };
+        let n = "    没有开着的会话\n";
+        assert_eq!(
+            run(Lang::Zh),
+            format!(
+                "  本机  (这台)\n    负载还没读到\n{n}\
+                 \x20 gb10  (在线)\n    20 核 · 内存空闲 68% · 负载 3% · NVIDIA GB10 0%\n{n}\
+                 \x20 win  (在线)\n    1 核 · RTX\n{n}\
+                 \x20 blank  (在线)\n    负载不知道\n{n}\
+                 \x20 old  (在线)\n    负载不知道（那台的 dct 要升级）\n{n}\
+                 \x20 off  (不在线)\n"
+            )
+        );
+        let en = run(Lang::En);
+        for want in [
+            "    load not read yet\n",
+            "    20 cores · 68% memory free · load 3% · NVIDIA GB10 0%\n",
+            "    1 core · RTX\n",
+            "    load unknown\n",
+            "    load unknown (that computer's dct needs an update)\n",
+        ] {
+            assert!(en.contains(want), "{want:?} 不在 {en:?}");
+        }
+    }
+
+    #[test]
     fn peers_shows_sessions_and_tentacles_of_each_machine() {
         use crate::proto::SessionBrief;
         let v = view(
@@ -881,6 +992,7 @@ mod tests {
                 os: "macos".into(),
                 sessions: vec![],
                 tentacles: vec![],
+                load: None,
             },
             PeerView {
                 name: "公司Windows".into(),
@@ -892,6 +1004,7 @@ mod tests {
                     dir: r"C:\w\dc-terminal".into(),
                 }],
                 tentacles: vec!["iPhone 镜像".into(), "摄像头".into()],
+                load: None,
             },
             PeerView {
                 name: "老笔记本".into(),
@@ -899,6 +1012,7 @@ mod tests {
                 os: String::new(),
                 sessions: vec![],
                 tentacles: vec![],
+                load: None,
             },
         ];
         let sc = Script::new(vec![Response::Mesh(v), Response::MeshPeers(list)]);
@@ -913,7 +1027,7 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(
             s(&out),
-            "组里的电脑：\n  B  (这台)  macos\n    没有开着的会话\n  公司Windows  (在线)  windows\n    dc-terminal  闲  C:\\w\\dc-terminal\n    触手：iPhone 镜像、摄像头\n  老笔记本  (不在线)\n"
+            "组里的电脑：\n  B  (这台)  macos\n    负载还没读到\n    没有开着的会话\n  公司Windows  (在线)  windows\n    负载不知道（那台的 dct 要升级）\n    dc-terminal  闲  C:\\w\\dc-terminal\n    触手：iPhone 镜像、摄像头\n  老笔记本  (不在线)\n"
         );
         assert_eq!(sc.seen.borrow().as_slice(), ["MeshStatus", "MeshPeers"]);
     }

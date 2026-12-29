@@ -16,6 +16,7 @@
 pub mod fs;
 pub mod ipc;
 pub mod job;
+pub mod load;
 pub mod proc;
 pub mod shell;
 pub mod signal;

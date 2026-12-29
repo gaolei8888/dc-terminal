@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::git::FileStat;
 use crate::profile::ProfileStatus;
 use crate::pty::ScreenSpan;
+use crate::sys::load::MachineLoad;
 use crate::session::{ScrollBy, ScrollState, SessionInfo, SessionState};
 
 /// 界面和守护进程之间的线上契约版本。**改了协议就要加一。**
@@ -159,7 +160,8 @@ use crate::session::{ScrollBy, ScrollState, SessionInfo, SessionState};
 /// `RemoteUnavailable` / `RemoteForbidden`。
 ///
 /// 29 = 电脑改名：多了 `Request::MeshRename`、`MeshProblem::NameTaken`。
-pub const PROTOCOL_VERSION: u32 = 29;
+/// 30 = 电脑报负载：`PeerView` 多了 `load`。
+pub const PROTOCOL_VERSION: u32 = 30;
 
 /// 对面那个守护进程能不能用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -959,6 +961,20 @@ pub struct PeerView {
     pub sessions: Vec<SessionBrief>,
     /// 从那台电脑的 `~/.dco/endpoint.json` 读的触手。读不到就是空。
     pub tentacles: Vec<String>,
+    /// 那台电脑有多忙。`None` = 它的 dct 旧，或者它还没读到过。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<PeerLoad>,
+}
+
+/// 一台电脑报的负载，和派活要看的另外两样。跨电脑传，所以每一项都可缺。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PeerLoad {
+    pub machine: MachineLoad,
+    /// 跟 `Request::Projects` 回的是同一份字符串（最近的和钉住的合在一起）。
+    pub projects: Vec<String>,
+    /// 装好了、现在就能开会话的 agent 的 profile 名。
+    pub agents: Vec<String>,
 }
 
 /// 一台电脑上的一个会话。
@@ -1808,7 +1824,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, shape.as_str()),
             (
-                29,
+                30,
                 r#"["Hello","List",{"Create":{"dir":"d","profile":"p","remember":true}},{"Input":{"id":1,"text":"t"}},{"Submit":{"id":1,"text":"t"}},{"Screen":{"id":1}},{"Screens":{"ids":[1]}},{"Resize":{"id":1,"rows":2,"cols":3}},{"Stop":{"id":1}},{"Kill":{"id":1}},"Prune",{"Undo":{"id":1}},{"Diff":{"id":1}},{"Profiles":{"lang":"Zh"}},"Projects",{"SetSecret":{"profile":"p","value":"v"}},{"DeleteSecret":{"profile":"p"}},{"LastProfile":{"dir":"d"}},{"PinProject":{"dir":"d"}},{"UnpinProject":{"dir":"d"}},{"VerifySecret":{"profile":"p","value":"v"}},{"PairStart":{"profile":"p","opt_in_llm":true}},{"PairPoll":{"profile":"p","opt_in_llm":true}},{"PairCancel":{"profile":"p"}},{"Explanation":{"id":1}},{"Scroll":{"id":1,"by":{"Rows":3}}},{"Mouse":{"id":1,"event":{"col":10,"row":20,"kind":{"Press":0},"shift":false,"alt":false,"ctrl":false}}},"PhoneStatus",{"PhoneSetToken":{"token":"t"}},"PhoneUnpair","PhoneDisable",{"Key":{"id":1,"name":"Up"}},{"WebStrings":{"lang":"zh-CN"}},"WebStatus","WebEnable","WebDisable",{"LiveStart":{"ids":[1],"names":["n"]}},{"LiveRestage":{"ids":[1],"names":["n"]}},"LiveStop","LiveStatus",{"LivePublish":{"title":"t"}},"LiveUnpublish","LivePublishGrant","MeshStatus","MeshLogin",{"MeshJoin":{"code":"482913","name":"n"}},"MeshInvite","MeshInviteCancel",{"MeshRemove":{"name":"n"}},{"MeshRename":{"name":"n","new_name":"m"}},"MeshPeers",{"MeshSend":{"to":"pc/s","text":"t","from_session":1}},{"Drain":{"wait_s":1,"nudge_wait_s":2,"initiator":3,"now":true,"exe":"/x/dct"}},{"DrainStatus":{"renew":true}},"DrainCancel","Instance",{"RemoteCall":{"peer":"p","req":"List"}},{"RemoteControl":{"set":true}}]"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -1825,7 +1841,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&r).unwrap().as_str()),
             (
-                29,
+                30,
                 r#"[{"DrainCancelled":{"told":[2,5]}},{"Instance":{"id":7}}]"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -1865,7 +1881,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&r).unwrap().as_str()),
             (
-                29,
+                30,
                 r#"{"DrainProgress":{"progress":{"waiting":[2],"remaining_s":9,"nudged":true},"done":false,"active":true}}"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -1890,7 +1906,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, json.as_str()),
             (
-                29,
+                30,
                 r#"{"Done":{"anthropic_ready":true,"openai_ready":true,"llm_written":true}}"#
             ),
             "PairTick 的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -2006,7 +2022,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, shape.as_str()),
             (
-                29,
+                30,
                 r#"{"id":1,"profile":"claude","dir":"/d","state":"Idle","activity":"a","is_agent":true,"tag":"","last_active_ms":0}"#
             ),
             "会话信息的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -2109,7 +2125,7 @@ mod tests {
         let r = Response::Error(ErrorCode::LiveRelayNotConfigured);
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&r).unwrap().as_str()),
-            (29, r#"{"Error":"LiveRelayNotConfigured"}"#),
+            (30, r#"{"Error":"LiveRelayNotConfigured"}"#),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里和 server.mjs 一起更新。"
         );
     }
@@ -2125,7 +2141,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&r).unwrap().as_str()),
             (
-                29,
+                30,
                 r#"{"Error":{"SessionEnded":{"id":3,"how":"ExitedOnItsOwn"}}}"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -2145,7 +2161,7 @@ mod tests {
         let s = serde_json::to_string(&r).unwrap();
         assert_eq!(
             (PROTOCOL_VERSION, s.as_str()),
-            (29, r#"{"Projects":{"recent":["/a"],"pinned":["/b"]}}"#),
+            (30, r#"{"Projects":{"recent":["/a"],"pinned":["/b"]}}"#),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
         );
     }
@@ -2222,7 +2238,7 @@ mod tests {
                 shape(&LivePublic::Listed { title: "课".into() })
             ),
             (
-                29,
+                30,
                 r#""Private""#.to_string(),
                 r#"{"Listed":{"title":"课"}}"#.to_string()
             )
@@ -2254,15 +2270,30 @@ mod tests {
                 dir: "/d".into(),
             }],
             tentacles: vec!["cam".into()],
+            load: Some(PeerLoad {
+                machine: MachineLoad {
+                    arch: "aarch64".into(),
+                    cores: Some(20),
+                    mem_total_mb: Some(100),
+                    mem_free_percent: Some(68),
+                    load_percent: None,
+                    gpu: Some(crate::sys::load::Gpu {
+                        name: "g".into(),
+                        busy_percent: None,
+                    }),
+                },
+                projects: vec!["/d".into()],
+                agents: vec!["claude".into()],
+            }),
         }]))
         .unwrap();
         assert_eq!(
             (PROTOCOL_VERSION, sent[0].as_str(), sent[1].as_str(), peers.as_str()),
             (
-                29,
+                30,
                 r#"{"MeshSent":"Delivered"}"#,
                 r##"{"MeshSent":{"NoSuchSession":["#3 a（b）"]}}"##,
-                r#"{"MeshPeers":[{"name":"A","online":true,"os":"macos","sessions":[{"name":"s","state":"闲","dir":"/d"}],"tentacles":["cam"]}]}"#
+                r#"{"MeshPeers":[{"name":"A","online":true,"os":"macos","sessions":[{"name":"s","state":"闲","dir":"/d"}],"tentacles":["cam"],"load":{"machine":{"arch":"aarch64","cores":20,"mem_total_mb":100,"mem_free_percent":68,"load_percent":null,"gpu":{"name":"g","busy_percent":null}},"projects":["/d"],"agents":["claude"]}}]}"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
         );
@@ -2298,7 +2329,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&v).unwrap().as_str()),
             (
-                29,
+                30,
                 r#"{"Mesh":{"logged_in":true,"name":"A","endpoint":"c-a","in_group":true,"members":[{"name":"A","endpoint":"c-a","online":true,"is_me":true}],"messages":{"7":2},"invite":{"id":3,"code":"012345","expires_at":1800000600},"invite_note":{"id":2,"outcome":{"Joined":{"name":"公司电脑"}}}}}"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"

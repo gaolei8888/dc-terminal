@@ -129,7 +129,7 @@ agent 就满了，第四个开始换页。
 | | |
 |---|---|
 | 系统 | Windows 10 1809（内部版本 17763）/ macOS 12 / Ubuntu 22.04 |
-| CPU | 双核，x86_64 或 Apple Silicon |
+| CPU | 双核，x86_64 或 Apple Silicon（Linux 上 ARM64 也行） |
 | 内存 | **8 GB** |
 | 磁盘 | 空出 5 GB |
 
@@ -153,12 +153,12 @@ Node 运行时 95 MB，`claude` 那个 npm 包自己 416 MB，Windows 上没有 
   才有的系统 API，代码里没有退回 winpty 的路。而**安装脚本现在只查 PowerShell
   版本**（要 5.0 以上），所以 1607、1703 那种老 Win10 装得上、起不来。买之前
   先 `winver` 看一眼内部版本号。
-- **只有 64 位。** 发布的包是 x86_64 和 Apple Silicon 两种，没有 32 位。
+- **只有 64 位。** 发布的包是 x86_64、Apple Silicon 和 Linux ARM64，没有 32 位。
 - **Windows on ARM 没有原生包**（Surface Pro X 这类）。走系统的 x64 兼容层
   理论上能跑，没测过，别拿它当教室的统一机型。
-- **Linux 只发 x86_64，而且 glibc 要 2.35 以上**——包是在 Ubuntu 22.04 上编的。
-  Ubuntu 20.04 起不来，报的还是一句跟 dct 毫无关系的动态链接错误。树莓派这类
-  ARM 板子没有现成的包。
+- **Linux 发 x86_64 和 ARM64，glibc 要 2.35 以上**——包是在 Ubuntu 22.04 上编的。
+  Ubuntu 20.04 起不来，报的还是一句跟 dct 毫无关系的动态链接错误。32 位的 ARM
+  仍然没有现成的包。
 - **macOS 更老的没测过。** Apple Silicon 天然是 11 起；Intel 那份是在 macOS 15
   的 SDK 上交叉编出来的，构建里没有钉最低版本，所以 12 以下算未知，不算「不行」。
 - **git 是必需的，不是可选的。** 每轮对话前的快照靠它，而撤销正是 dct 敢让

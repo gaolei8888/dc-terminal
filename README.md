@@ -156,7 +156,7 @@ three agents fill it, and the fourth starts swapping.
 | | |
 |---|---|
 | OS | Windows 10 1809 (build 17763) / macOS 12 / Ubuntu 22.04 |
-| CPU | dual core, x86_64 or Apple Silicon |
+| CPU | dual core, x86_64 or Apple Silicon (ARM64 too on Linux) |
 | RAM | **8 GB** |
 | Disk | 5 GB free |
 
@@ -183,12 +183,14 @@ and the transcripts — and those grow: `~/.claude` reached 185 MB in a week her
   API that arrived in 1809, and there is no winpty fallback in the code. Note
   that **the installer only checks the PowerShell version** (5.0+), so 1607-era
   Windows 10 installs fine and then fails to start. Check `winver` first.
-- **64-bit only.** The published builds are x86_64 and Apple Silicon. No 32-bit.
+- **64-bit only.** The published builds are x86_64, Apple Silicon and Linux
+  ARM64. No 32-bit.
 - **No native Windows on ARM build.** It should run under the x64 compatibility
   layer, but that is untested — don't standardize a classroom on it.
-- **Linux is x86_64 only, and needs glibc 2.35+** (the package is built on
+- **Linux is x86_64 and ARM64, and needs glibc 2.35+** (the packages are built on
   Ubuntu 22.04). Ubuntu 20.04 won't start, and the error it prints is a dynamic
-  linker message with nothing to do with dct. No prebuilt package for ARM boards.
+  linker message with nothing to do with dct. 32-bit ARM still has no prebuilt
+  package.
 - **Older macOS is untested, not ruled out.** Apple Silicon is 11+ by
   construction; the Intel build is cross-compiled against the macOS 15 SDK with
   no deployment target pinned, so below 12 is unknown territory.

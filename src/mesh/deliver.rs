@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::net::Net;
 use super::{Mesh, QueuedMsg};
 use crate::link::LinkError;
-use crate::proto::{MeshProblem, PeerView, SendOutcome, SessionBrief};
+use crate::proto::{MeshProblem, PeerLoad, PeerView, SendOutcome, SessionBrief};
 use crate::session::{SessionInfo, SessionState};
 
 /// 留言正文洗过之后最多多少个字符。更长的该改成派活（第二步）。
@@ -131,6 +131,10 @@ fn clean_label(s: &str) -> String {
     }
 }
 
+/// 对方报的项目、agent 清单最多收几条。
+pub const MAX_LOAD_LIST: usize = 200;
+/// 项目是完整路径，比名字长得多。
+const MAX_PROJECT_CHARS: usize = 4096;
 /// 对方报的系统名最多几个字（`std::env::consts::OS` 最长不过十来个）。
 const MAX_OS_CHARS: usize = 32;
 /// 同名会话的候选，发件这边最多列几条。
@@ -295,6 +299,9 @@ pub struct StatusBody {
     pub os: String,
     pub sessions: Vec<StatusSession>,
     pub tentacles: Vec<String>,
+    /// 旧电脑不发、也不认识这一块，两头都得照样解得开。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<PeerLoad>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +327,11 @@ pub trait Inbox: Send + Sync {
     /// 敲进去**并按回车**。跟手机那一路是同一条路（`bridge::submit`）。
     fn type_into(&self, id: u32, text: &str) -> Result<Typed, String>;
     fn tentacles(&self) -> Vec<String>;
+    /// 这台电脑有多忙。**在 `Mesh` 锁里调，必须立刻返回**：要读得慢的东西
+    /// 实现方自己缓存（`sys::load::Sampler`）。
+    fn load(&self) -> Option<PeerLoad> {
+        None
+    }
     /// dct 正在准备重启：留言先排着，不往会话里敲。
     fn draining(&self) -> bool {
         false
@@ -624,6 +636,7 @@ impl Mesh {
                 })
                 .collect(),
             tentacles,
+            load: self.inbox.as_ref().and_then(|i| i.load()),
         }
     }
 
@@ -689,6 +702,7 @@ fn peer_view(name: String, online: bool, status: Option<StatusBody>) -> PeerView
         os: String::new(),
         sessions: Vec::new(),
         tentacles: Vec::new(),
+        load: None,
     });
     PeerView {
         name,
@@ -704,7 +718,27 @@ fn peer_view(name: String, online: bool, status: Option<StatusBody>) -> PeerView
             })
             .collect(),
         tentacles: s.tentacles.iter().map(|t| clean_label(t)).collect(),
+        load: s.load.map(clean_load),
     }
+}
+
+/// 别的电脑报的负载：字洗掉控制字符、截短，清单限条数，百分比封顶。
+/// `load_percent` 不封：排队的进程比核多时它本来就超过 100。
+fn clean_load(mut l: PeerLoad) -> PeerLoad {
+    let word = |s: &str, cap: usize| -> String { clean_name(s).chars().take(cap).collect() };
+    let list = |v: Vec<String>, cap: usize| -> Vec<String> {
+        v.iter().take(MAX_LOAD_LIST).map(|s| word(s, cap)).collect()
+    };
+    let m = &mut l.machine;
+    m.arch = word(&m.arch, MAX_OS_CHARS);
+    m.mem_free_percent = m.mem_free_percent.map(|p| p.min(100));
+    if let Some(g) = &mut m.gpu {
+        g.name = word(&g.name, MAX_LABEL_CHARS);
+        g.busy_percent = g.busy_percent.map(|p| p.min(100));
+    }
+    l.projects = list(l.projects, MAX_PROJECT_CHARS);
+    l.agents = list(l.agents, MAX_LABEL_CHARS);
+    l
 }
 
 /// `dct peers` 的详情：名单上每台电脑，按名单顺序，自己也在里面。
@@ -915,6 +949,8 @@ pub mod testing {
         pub remote_calls: Mutex<Vec<(String, String)>>,
         /// 执行远程调用那一刻先调它（测试在这里睡、在这里卡住工作线程）。
         pub on_remote: Mutex<Option<OnRemote>>,
+        /// `Inbox::load` 回的东西。
+        pub load: Mutex<Option<PeerLoad>>,
     }
 
     type OnRemote = Arc<dyn Fn(&crate::proto::Request) + Send + Sync>;
@@ -982,6 +1018,10 @@ pub mod testing {
             self.tentacles.clone()
         }
 
+        fn load(&self) -> Option<PeerLoad> {
+            self.load.lock().unwrap().clone()
+        }
+
         fn draining(&self) -> bool {
             self.draining.load(std::sync::atomic::Ordering::SeqCst)
         }
@@ -1026,6 +1066,7 @@ pub mod testing {
 mod tests {
     use super::testing::FakeInbox;
     use super::*;
+    use crate::sys::load::{Gpu, MachineLoad};
 
     /// 测试里一口气做完收一条：决定、（要敲就）敲、记账。
     impl Mesh {
@@ -1763,6 +1804,7 @@ mod tests {
                     os: std::env::consts::OS.into(),
                     sessions: vec![brief("写文档", "忙", "/a/docs")],
                     tentacles: vec![],
+                    load: None,
                 },
                 PeerView {
                     name: "B".into(),
@@ -1773,6 +1815,7 @@ mod tests {
                         brief("修登录白屏", "等你回答", "/w/dc_classroom"),
                     ],
                     tentacles: vec!["iPhone 镜像".into(), "摄像头".into()],
+                    load: None,
                 },
                 PeerView {
                     name: "C".into(),
@@ -1780,6 +1823,7 @@ mod tests {
                     os: String::new(),
                     sessions: vec![],
                     tentacles: vec![],
+                    load: None,
                 },
             ]
         );
@@ -2350,6 +2394,7 @@ mod tests {
             os: format!("\x1b[2J\x1b[31mwin{}", "x".repeat(100)),
             sessions: vec![],
             tentacles: vec![],
+            load: None,
         };
         let net = Canned {
             peers: vec![b_ep.clone()],
@@ -2376,5 +2421,101 @@ mod tests {
         assert_eq!(c.len(), MAX_CANDIDATES);
         assert_eq!(c[0], "#0 名字");
         assert!(c.iter().all(|x| !x.chars().any(char::is_control)));
+    }
+
+    fn busy_load() -> PeerLoad {
+        PeerLoad {
+            machine: MachineLoad {
+                arch: "aarch64".into(),
+                cores: Some(20),
+                mem_total_mb: Some(122_000),
+                mem_free_percent: Some(68),
+                load_percent: Some(3),
+                gpu: Some(Gpu {
+                    name: "NVIDIA GB10".into(),
+                    busy_percent: Some(0),
+                }),
+            },
+            projects: vec!["/w/dc-terminal".into()],
+            agents: vec!["claude".into()],
+        }
+    }
+
+    #[test]
+    fn a_status_without_load_still_decodes_and_an_old_computer_ignores_it() {
+        let old = r#"{"os":"linux","sessions":[],"tentacles":[]}"#;
+        let s: StatusBody = serde_json::from_str(old).unwrap();
+        assert_eq!(s.load, None);
+        // 没有就不上线：旧电脑看到的跟以前逐字相同。
+        assert_eq!(serde_json::to_string(&s).unwrap(), old);
+
+        /// 升级前的那个结构。
+        #[derive(Deserialize)]
+        struct Old {
+            os: String,
+            sessions: Vec<StatusSession>,
+            tentacles: Vec<String>,
+        }
+        let new = StatusBody {
+            load: Some(busy_load()),
+            ..s
+        };
+        let o: Old = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!(o.os, "linux");
+        assert!(o.sessions.is_empty() && o.tentacles.is_empty());
+        let back: StatusBody =
+            serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!(back.load, Some(busy_load()));
+        // 对方以后少报或多报一项，也不能让整包解不开。
+        let partial = r#"{"os":"l","sessions":[],"tentacles":[],"load":{"machine":{"later":1}}}"#;
+        let s: StatusBody = serde_json::from_str(partial).unwrap();
+        assert_eq!(s.load, Some(PeerLoad::default()));
+    }
+
+    #[test]
+    fn a_hostile_load_is_cleaned_and_capped() {
+        let evil = "\x1b[31mx\u{202e}y";
+        let mut l = busy_load();
+        l.machine.arch = format!("{evil}{}", "a".repeat(200));
+        l.machine.mem_free_percent = Some(250);
+        l.machine.gpu = Some(Gpu {
+            name: format!("{evil}{}", "g".repeat(200)),
+            busy_percent: Some(101),
+        });
+        l.projects = vec![format!("{evil}{}", "p".repeat(9000)); 500];
+        l.agents = vec![evil.to_string(); 500];
+        let v = peer_view(
+            "B".into(),
+            true,
+            Some(StatusBody {
+                os: "linux".into(),
+                sessions: vec![],
+                tentacles: vec![],
+                load: Some(l),
+            }),
+        );
+        let got = v.load.unwrap();
+        let gpu = got.machine.gpu.unwrap();
+        assert_eq!(got.machine.mem_free_percent, Some(100));
+        assert_eq!(gpu.busy_percent, Some(100));
+        assert_eq!(got.projects.len(), MAX_LOAD_LIST);
+        assert_eq!(got.agents.len(), MAX_LOAD_LIST);
+        assert!(got.machine.arch.chars().count() <= MAX_OS_CHARS);
+        assert!(gpu.name.chars().count() <= MAX_LABEL_CHARS);
+        assert!(got.projects[0].chars().count() <= MAX_PROJECT_CHARS);
+        for s in [&got.machine.arch, &gpu.name, &got.projects[0], &got.agents[0]] {
+            assert!(!s.contains('\x1b') && !s.contains('\u{202e}'), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn local_status_carries_the_load_of_this_computer() {
+        let inbox = FakeInbox::new();
+        let mut m = Mesh::new(keys(1), "A".into(), None);
+        assert_eq!(m.local_status().load, None);
+        m.inbox = Some(inbox.clone());
+        assert_eq!(m.local_status().load, None);
+        *inbox.load.lock().unwrap() = Some(busy_load());
+        assert_eq!(m.local_status().load, Some(busy_load()));
     }
 }
