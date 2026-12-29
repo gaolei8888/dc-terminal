@@ -258,43 +258,8 @@ fn process_rss_kb(pid: u32) -> Option<u64> {
 
 // ---------- 内存 ----------
 
-/// `memory_pressure` 的 "System-wide memory free percentage: 36%"。
-pub fn parse_memory_pressure(out: &str) -> Option<u8> {
-    let rest = out.split("free percentage:").nth(1)?;
-    rest.trim_start().split('%').next()?.trim().parse().ok()
-}
-
-/// `/proc/meminfo` 的 MemAvailable / MemTotal。
-pub fn parse_meminfo(s: &str) -> Option<u8> {
-    let kb = |key: &str| -> Option<u64> {
-        s.lines()
-            .find_map(|l| l.strip_prefix(key))?
-            .trim()
-            .trim_end_matches("kB")
-            .trim()
-            .parse()
-            .ok()
-    };
-    let (avail, total) = (kb("MemAvailable:")?, kb("MemTotal:")?);
-    (total > 0).then(|| (avail * 100 / total).min(100) as u8)
-}
-
-/// 空闲内存百分比；读不到（别的系统、命令缺）= `None`，不拦。
-pub fn system_free_percent() -> Option<u8> {
-    #[cfg(target_os = "macos")]
-    {
-        let out = Command::new("memory_pressure").output().ok()?;
-        parse_memory_pressure(&String::from_utf8_lossy(&out.stdout))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        parse_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        None
-    }
-}
+// 读数和解析在 `sys::load`：`dct peers` 报负载用的是同一套。
+pub use crate::sys::load::{parse_meminfo, parse_memory_pressure, system_free_percent};
 
 // ---------- pid 文件、锁 ----------
 
@@ -1346,21 +1311,6 @@ mod tests {
     }
 
     // ----- 读数、文案、配置 -----
-
-    #[test]
-    fn memory_readings_parse() {
-        assert_eq!(
-            parse_memory_pressure("x\nSystem-wide memory free percentage: 36%\n"),
-            Some(36)
-        );
-        assert_eq!(parse_memory_pressure("nope"), None);
-        assert_eq!(
-            parse_meminfo("MemTotal:  1000 kB\nMemFree: 1 kB\nMemAvailable:  250 kB\n"),
-            Some(25)
-        );
-        assert_eq!(parse_meminfo("MemTotal: 0 kB\nMemAvailable: 0 kB\n"), None);
-        assert_eq!(parse_meminfo("garbage"), None);
-    }
 
     #[test]
     fn every_error_has_both_languages() {
