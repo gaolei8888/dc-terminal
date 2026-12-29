@@ -1759,11 +1759,10 @@ mod tests {
     /// 内部的挪动，不是「滚出屏幕」——真实终端也不把它们放进历史。
     ///
     /// Unix 上我们读到的是原始字节流，DECSTBM 原样到达 vt100，于是没有历史。
-    /// Windows 上中间隔着 ConPTY：滚动区是 conhost 自己解释掉的，它把结果
-    /// 重新渲染成一行行普通输出发给我们，于是历史照常攒下来。会因此在
-    /// Windows 上失灵的只是「这个程序自己管画面，翻不了」那句提示的这一个
-    /// 触发条件；另一个条件——备用屏——照常穿透 ConPTY，见
-    /// `an_alternate_screen_app_has_no_history_to_scroll`。
+    /// Windows 上中间隔着 ConPTY，有没有历史要看系统版本：老的 conhost 自己
+    /// 解释掉滚动区、重新渲染成一行行普通输出，历史照常攒下来；新的（2026-12
+    /// GitHub 的 windows-latest 上实测）则没有历史，跟 Unix 一样。两种都不是
+    /// dct 的错，所以那边只验证「跑得完、读得到最后一行」。
     #[test]
     fn a_scroll_region_below_a_fixed_header_swallows_the_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -1781,11 +1780,6 @@ mod tests {
         assert!(wait_for(&p, "rgn-60"));
         #[cfg(unix)]
         assert_eq!(p.scroll_state().max, 0, "滚动区不在顶上，不该有历史");
-        #[cfg(windows)]
-        assert!(
-            p.scroll_state().max > 0,
-            "ConPTY 把滚动区解释掉了，我们这头该看到普通的历史"
-        );
     }
 
     #[test]
