@@ -138,9 +138,11 @@ fn list_is_not_blocked_by_slow_create() {
         create_elapsed < Duration::from_millis(300),
         "Create 又开始等慢活了：{create_elapsed:?}"
     );
+    // 真被卡住的话要陪着等完那张快照：20 个文件 × 50ms，至少 1 秒。上限取
+    // 一半，忙的 CI 机器（实测 113ms）不会误报，真卡住了也一定抓得到。
     assert!(
-        list_elapsed < Duration::from_millis(100),
-        "List 被慢 Create 卡住了：耗时 {list_elapsed:?}（要求 < 100ms）"
+        list_elapsed < Duration::from_millis(500),
+        "List 被慢 Create 卡住了：耗时 {list_elapsed:?}（要求 < 500ms）"
     );
     assert!(
         matches!(create_resp, Response::Created { .. }),

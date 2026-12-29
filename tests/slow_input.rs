@@ -112,24 +112,33 @@ fn slow_checkpoint_does_not_block_the_board() {
         cost > Duration::from_millis(150),
         "快照只花了 {cost:?}，测不出持锁的影响"
     );
-    dirty_everything(repo.path(), 20);
 
-    // 后台线程发一次回车，触发慢快照
-    let m2 = m.clone();
-    let slow = std::thread::spawn(move || {
+    // 开会话时的那张快照可能还在后台拍，这时按回车不会另起一张，立刻就回来
+    // ——忙的机器上量到的就是这个。等它拍完、真的碰上一次慢回车再比。
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (sessions, list_cost, slow_cost) = loop {
+        dirty_everything(repo.path(), 20);
+        // 后台线程发一次回车，触发慢快照
+        let m2 = m.clone();
+        let slow = std::thread::spawn(move || {
+            let t = Instant::now();
+            m2.send_input(id, "").unwrap();
+            t.elapsed()
+        });
+
+        // 等它真的进到慢操作里
+        sleep(Duration::from_millis(30));
+
         let t = Instant::now();
-        m2.send_input(id, "").unwrap();
-        t.elapsed()
-    });
+        let sessions = m.list();
+        let list_cost = t.elapsed();
 
-    // 等它真的进到慢操作里
-    sleep(Duration::from_millis(30));
-
-    let t = Instant::now();
-    let sessions = m.list();
-    let list_cost = t.elapsed();
-
-    let slow_cost = slow.join().unwrap();
+        let slow_cost = slow.join().unwrap();
+        if slow_cost > Duration::from_millis(100) || Instant::now() > deadline {
+            break (sessions, list_cost, slow_cost);
+        }
+        sleep(Duration::from_millis(100));
+    };
 
     assert_eq!(sessions.len(), 1);
     assert!(

@@ -210,6 +210,12 @@ impl Server {
         self.closed.load(Ordering::SeqCst)
     }
 
+    /// 同一个标志的副本，给「`Server` 已经被停掉、拿不到了」之后还要问的测试。
+    #[cfg(test)]
+    pub(crate) fn closed_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.closed)
+    }
+
     /// 停掉监听。
     ///
     /// `accept()` 是阻塞的，光把标志位置起来叫不醒它——所以置完标志**自己连
