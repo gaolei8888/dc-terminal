@@ -1,7 +1,7 @@
 // dct 守护进程的 JSON-lines 协议（src/proto.rs、session.rs、pty.rs、git.rs 的 TS 镜像）。
 // serde 外部标签：单元变体是裸字符串，其余是 {变体名: 内容}。
 
-export const PROTOCOL_VERSION = 29;
+export const PROTOCOL_VERSION = 30;
 
 export type SessionState = "Working" | "Asking" | "Idle" | "Stopped" | "Failed" | "Unknown";
 

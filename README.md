@@ -1208,6 +1208,14 @@ dct send Mac/#3 "run the Windows tests"
   group is numbered by the old computer ("Mac 2"), even for a name set with `--name` —
   the new computer tells you what it ended up as. To pick your own:
   `dct join 482913 --name work-pc`.
+- **Tasks**: `dct task <computer>/<session> "<what to do>"` hands work to another session and
+  follows it until there is a result. It starts when that session is free; the session hands
+  it in with `dct done <id> "<result>"`, and the result is delivered to the session that
+  asked. If the other computer is offline the task is kept and sent when it is back, for up to
+  7 days (this computer has to be on too). A session idle for 5 minutes without handing in is
+  reminded once; past `--timeout` (2 hours by default) the asking side is told. `dct task
+  list` / `show` / `cancel` look at tasks and cancel them. "Done" is what the other session
+  reported; dct does not check it. Both computers need a version after 0.2.26.
 - **Messages**: `dct send <computer>/<session> "<text>"`, the session can be `#id`.
   The other side sees a marker line (`[来自 home-mac/docs 的留言 #a1b2]`) and then
   the text. Idle session: typed now. Busy: queued, one at a time.

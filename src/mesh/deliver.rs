@@ -52,8 +52,17 @@ pub fn marker(from_machine: &str, from_session: &str, id: &str, body: &str) -> S
     // 名字，这里是第二道——敲进会话的是标记行，一个 Esc 就能打断智能体。
     let strip = |s: &str| clean_name(s).replace(['[', ']'], "");
     let short: String = id.chars().take(4).collect();
-    let body: Vec<String> = body
-        .split('\n')
+    format!(
+        "{MARKER_HEAD} {}/{} 的留言 #{short}]\n{}",
+        strip(from_machine),
+        strip(from_session),
+        guard_body(body)
+    )
+}
+
+/// 正文里看着像标记的行垫一个空格，冒不了标记。
+pub(super) fn guard_body(body: &str) -> String {
+    body.split('\n')
         .map(|l| {
             if looks_like_marker(l) {
                 format!(" {l}")
@@ -61,24 +70,19 @@ pub fn marker(from_machine: &str, from_session: &str, id: &str, body: &str) -> S
                 l.to_string()
             }
         })
-        .collect();
-    format!(
-        "{MARKER_HEAD} {}/{} 的留言 #{short}]\n{}",
-        strip(from_machine),
-        strip(from_session),
-        body.join("\n")
-    )
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 标记行的开头。
-const MARKER_HEAD: &str = "[来自";
+pub(super) const MARKER_HEAD: &str = "[来自";
 
 /// 这一行看上去是不是以标记打头。**先去掉行首的空白和看不见的格式字符**
 /// 再比：`\u{200B}[来自 …` 在屏幕上跟顶格的 `[来自 …` 一模一样，只比原始
 /// 字节的话它就漏过去了。本来就缩进了的行也照样垫一格——多一个空格无害。
 fn looks_like_marker(line: &str) -> bool {
-    line.trim_start_matches(|c: char| c.is_whitespace() || is_format_char(c))
-        .starts_with(MARKER_HEAD)
+    let line = line.trim_start_matches(|c: char| c.is_whitespace() || is_format_char(c));
+    line.starts_with(MARKER_HEAD) || line.starts_with(super::task::NOTICE_HEAD)
 }
 
 /// Unicode 的 `Cf`（格式字符）。规则跟名单里的名字共用一份（`dct_mesh`）。
@@ -105,7 +109,7 @@ pub fn clean_body(text: &str) -> Result<String, TooLong> {
 
 /// 别的电脑送来、要印到终端上的一小段字：去掉控制字符和转义序列，截到
 /// `cap` 个字。
-fn clean_text(s: &str, cap: usize) -> String {
+pub(super) fn clean_text(s: &str, cap: usize) -> String {
     let s: String = crate::session::sanitize(s).chars().take(cap).collect();
     s.trim().to_string()
 }
@@ -122,7 +126,7 @@ pub(crate) fn clean_name(s: &str) -> String {
 }
 
 /// 标记里的发件会话名：对方给的，洗干净、截短，空了就是「终端」。
-fn clean_label(s: &str) -> String {
+pub(super) fn clean_label(s: &str) -> String {
     let s = clean_text(s, MAX_LABEL_CHARS);
     if s.is_empty() {
         FROM_TERMINAL.to_string()
@@ -324,6 +328,10 @@ pub trait Inbox: Send + Sync {
     fn draining(&self) -> bool {
         false
     }
+    /// 刚起来、上次的会话还没接完：这时候名册不全，不能据此说哪个会话没了。
+    fn settling(&self) -> bool {
+        false
+    }
     /// 执行组里另一台电脑（`from` 是它的 endpoint）发来的一条远程调用。
     /// 实现方先过 `remote::allowed`，再交给守护进程的 `handle`
     /// （`Origin::Remote`）。在 `remote_host` 的工作线程上调，**不攥着
@@ -384,6 +392,10 @@ impl Inbox for LocalInbox {
 
     fn draining(&self) -> bool {
         self.mgr.is_draining()
+    }
+
+    fn settling(&self) -> bool {
+        self.mgr.is_restoring() || self.mgr.is_resume_watching()
     }
 
     fn tentacles(&self) -> Vec<String> {
@@ -911,6 +923,8 @@ pub mod testing {
         pub fail: Mutex<Option<Result<Typed, String>>>,
         /// 模拟「dct 正在准备重启」。
         pub draining: std::sync::atomic::AtomicBool,
+        /// 模拟「上次的会话还没接完」。
+        pub settling: std::sync::atomic::AtomicBool,
         /// 执行过的远程调用：`(发件 endpoint, 请求的 JSON)`，按执行顺序。
         pub remote_calls: Mutex<Vec<(String, String)>>,
         /// 执行远程调用那一刻先调它（测试在这里睡、在这里卡住工作线程）。
@@ -984,6 +998,10 @@ pub mod testing {
 
         fn draining(&self) -> bool {
             self.draining.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn settling(&self) -> bool {
+            self.settling.load(std::sync::atomic::Ordering::SeqCst)
         }
 
         /// 不做授权判定（那是守护进程实现的事，在 `daemon` 里测）；只记账、

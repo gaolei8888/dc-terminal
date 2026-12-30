@@ -20,6 +20,7 @@ const SIGN_KEY: &str = "sign.key";
 const KX_KEY: &str = "kx.key";
 const NAME: &str = "name";
 const ROSTER: &str = "roster.json";
+const TASKS: &str = "tasks.json";
 const REMOTE_CONTROL: &str = "remote_control.json";
 const KEYS_LOCK: &str = ".keys.lock";
 
@@ -166,6 +167,33 @@ impl Store {
         self.ensure_dir()?;
         let bytes = serde_json::to_vec_pretty(r)?;
         write_atomic(&self.dir.join(ROSTER), &bytes)
+    }
+
+    /// 派活的记录。坏了的那份**不覆盖**：挪到旁边留着，从空的重新开始，第二个
+    /// 返回值是它挪去了哪。读不了（不是坏了）就报错，别把好好的记录当空的。
+    pub fn load_tasks(&self) -> Result<(super::task::Book, Option<PathBuf>)> {
+        let path = self.dir.join(TASKS);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(e) => return Err(e).with_context(|| format!("读不了 {}", path.display())),
+        };
+        if let Ok(b) = serde_json::from_slice(&bytes) {
+            return Ok((b, None));
+        }
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let aside = self.dir.join(format!("{TASKS}.bad-{secs}"));
+        std::fs::rename(&path, &aside)
+            .with_context(|| format!("挪不开坏了的 {}", path.display()))?;
+        Ok((Default::default(), Some(aside)))
+    }
+
+    pub fn save_tasks(&self, b: &super::task::Book) -> Result<()> {
+        self.ensure_dir()?;
+        write_atomic(&self.dir.join(TASKS), &serde_json::to_vec(b)?)
     }
 
     /// 允许不允许组里其他电脑操作这台。缺文件、读不了、解析不了一律当关：

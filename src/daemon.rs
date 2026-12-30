@@ -381,8 +381,24 @@ pub(crate) fn run_with_hooks(
             if let Some((m, n)) = mc.running() {
                 // 一拍里敲字 panic 了，这条线不能跟着死（`tick_catching`）。
                 crate::mesh::deliver::tick_catching(&m);
+                crate::mesh::task::tick_catching(&m);
                 // 有人用邀请码进了组：新名单发给组里其余的电脑（`invite::flush_outbox`）。
                 crate::mesh::invite::flush_outbox(&m, n.as_ref());
+            }
+        });
+    }
+
+    // 派活的收发：对方不在线、没回音的，隔一会儿再送。跟投递线程分开，慢的
+    // 电脑不拖住往会话里敲字。
+    {
+        let mc = mesh_ctl.clone();
+        std::thread::spawn(move || {
+            let mut pace = crate::mesh::task::Pace::default();
+            loop {
+                std::thread::sleep(crate::mesh::task::SYNC_EVERY);
+                if let Some((m, n)) = mc.running() {
+                    crate::mesh::task::sync_catching(&m, n.as_ref(), &mut pace);
+                }
             }
         });
     }
@@ -965,6 +981,38 @@ fn handle_mesh(
             .ok_or(MeshProblem::NotLoggedIn)
             .and_then(|(m, n)| crate::mesh::deliver::send(&m, n.as_ref(), &to, &text, from_session))
             .map(Response::MeshSent),
+        Request::TaskSend {
+            to,
+            text,
+            timeout_s,
+            from_session,
+        } => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .and_then(|(m, n)| {
+                crate::mesh::task::assign(&m, n.as_ref(), &to, &text, timeout_s, from_session)
+            })
+            .map(|(task, reach)| Response::TaskSent { task, reach }),
+        Request::TaskList => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .map(|(m, _)| recover(m.lock()).task_list())
+            .map(|(tasks, damaged)| Response::Tasks { tasks, damaged }),
+        Request::TaskCancel { id, from_session } => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .and_then(|(m, _)| recover(m.lock()).task_cancel(&id, from_session))
+            .map(Response::Task),
+        Request::TaskDone {
+            id,
+            text,
+            failed,
+            from_session,
+        } => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .and_then(|(m, _)| recover(m.lock()).task_done(&id, &text, failed, from_session))
+            .map(Response::Task),
         other => return Response::Error(ErrorCode::BadRequest(format!("{other:?}"))),
     };
     r.unwrap_or_else(|p| Response::Error(ErrorCode::Mesh(p)))
@@ -1955,7 +2003,11 @@ fn serve(
                 | Request::MeshRemove { .. }
                 | Request::MeshRename { .. }
                 | Request::MeshPeers
-                | Request::MeshSend { .. }),
+                | Request::MeshSend { .. }
+                | Request::TaskSend { .. }
+                | Request::TaskList
+                | Request::TaskCancel { .. }
+                | Request::TaskDone { .. }),
             ) => handle_mesh(
                 req,
                 &mesh,
@@ -2077,6 +2129,10 @@ impl crate::mesh::deliver::Inbox for MeshInbox {
 
     fn draining(&self) -> bool {
         self.local.draining()
+    }
+
+    fn settling(&self) -> bool {
+        self.local.settling()
     }
 
     fn remote_call(&self, from: &str, req: Request) -> Response {
@@ -2546,7 +2602,11 @@ fn handle(
         | Request::MeshRemove { .. }
         | Request::MeshRename { .. }
         | Request::MeshPeers
-        | Request::MeshSend { .. } => Ok(Response::Error(ErrorCode::BadRequest(
+        | Request::MeshSend { .. }
+        | Request::TaskSend { .. }
+        | Request::TaskList
+        | Request::TaskCancel { .. }
+        | Request::TaskDone { .. } => Ok(Response::Error(ErrorCode::BadRequest(
             "Mesh requests are local only".into(),
         ))),
         // 同上：排空只从本机 socket 上答。
@@ -6115,6 +6175,23 @@ mod tests {
                 text: "t".into(),
                 from_session: None,
             },
+            Request::TaskSend {
+                to: "pc/s".into(),
+                text: "t".into(),
+                timeout_s: 60,
+                from_session: None,
+            },
+            Request::TaskList,
+            Request::TaskCancel {
+                id: "a1b2c3".into(),
+                from_session: None,
+            },
+            Request::TaskDone {
+                id: "a1b2c3".into(),
+                text: "t".into(),
+                failed: false,
+                from_session: Some(1),
+            },
         ] {
             let resp = live_call(req, &secrets, &test_live());
             assert!(
@@ -6615,6 +6692,23 @@ mod mesh_tests {
                 to: "pc/s".into(),
                 text: "t".into(),
                 from_session: None,
+            },
+            Request::TaskSend {
+                to: "pc/s".into(),
+                text: "t".into(),
+                timeout_s: 60,
+                from_session: None,
+            },
+            Request::TaskList,
+            Request::TaskCancel {
+                id: "a1b2c3".into(),
+                from_session: None,
+            },
+            Request::TaskDone {
+                id: "a1b2c3".into(),
+                text: "t".into(),
+                failed: false,
+                from_session: Some(1),
             },
         ] {
             let r = mesh_call(req, &ctl, &secrets, &t.path().join("profiles"), &no_network);

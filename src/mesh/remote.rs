@@ -116,6 +116,10 @@ pub fn capability_of(req: &Request) -> Option<Capability> {
         | Request::MeshRename { .. }
         | Request::MeshPeers
         | Request::MeshSend { .. }
+        | Request::TaskSend { .. }
+        | Request::TaskList
+        | Request::TaskCancel { .. }
+        | Request::TaskDone { .. }
         | Request::Drain { .. }
         | Request::DrainStatus { .. }
         | Request::DrainCancel

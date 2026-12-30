@@ -1,4 +1,5 @@
 //! `dct login` / `dct invite` / `dct join` / `dct peers` / `dct send`。
+//! `dct task` / `dct done` 的部分在 `task_cli`。
 //!
 //! 这里只是把话说给人听：真正的事（换令牌、问别的电脑、签名单）都在守护
 //! 进程里做——它握着中转连接、钥匙和密钥仓，命令行这边一样也不碰。
@@ -36,7 +37,7 @@ fn wait_for(req: &Request) -> Duration {
     }
 }
 
-type Call<'a> = &'a mut dyn FnMut(Request) -> Result<Response>;
+pub(super) type Call<'a> = &'a mut dyn FnMut(Request) -> Result<Response>;
 
 /// `dct join` 的参数。
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -132,6 +133,17 @@ fn dispatch(
                 .and_then(|v| v.trim().parse().ok());
             send(call, out, err, lang, rest, from)
         }
+        "task" | "done" => {
+            let from = std::env::var(crate::session::SESSION_ID_ENV)
+                .ok()
+                .and_then(|v| v.trim().parse().ok());
+            let piped = || super::task_cli::read_piped(std::io::stdin());
+            if cmd == "task" {
+                super::task_cli::task(call, out, err, lang, rest, from, &piped, unix_now())
+            } else {
+                super::task_cli::done(call, out, err, lang, rest, from, &piped)
+            }
+        }
         _ => 2,
     }
 }
@@ -203,7 +215,7 @@ fn c(s: &str) -> String {
     crate::mesh::deliver::clean_name(s)
 }
 
-fn say_error(err: &mut dyn Write, lang: Lang, e: &ErrorCode) {
+pub(super) fn say_error(err: &mut dyn Write, lang: Lang, e: &ErrorCode) {
     let _ = writeln!(err, "{}", msg::error(lang, e));
 }
 
@@ -999,7 +1011,7 @@ mod tests {
         );
         assert_eq!(
             (code, err.trim()),
-            (1, "太长了，请缩短或者改成派活（下一步）")
+            (1, "太长了，最多 8000 字。请缩短")
         );
 
         // 没有内容、没有地址：不问守护进程，退 2。
