@@ -1729,6 +1729,27 @@ mod tests {
         assert_eq!(st.max, 0, "备用屏上没有历史，这跟真实终端一致");
     }
 
+    /// 程序照 `TERM` 挑画屏指令：`TERM` 是 tmux / ghostty / kitty 那几种时，
+    /// Antigravity（1.6.4 实拍）用 `CSI n \`` 跳到第几列、用 `CSI n b` 重复上一个
+    /// 字。上游 vt100 两条都不认，整个画面就错位；补丁在 `vendor/vt100/src/perform.rs`。
+    #[test]
+    fn column_jumps_and_repeats_land_where_a_real_terminal_puts_them() {
+        let shown = |bytes: &[u8]| {
+            let mut p = vt100::Parser::new(4, 20, SCROLLBACK_ROWS);
+            p.process(bytes);
+            p.screen().contents()
+        };
+        // `\n` 不回行首，靠 HPA 跳回第 5 列。
+        assert_eq!(shown(b"> terminal\n\x1b[5`light"), "> terminal\n    light");
+        assert_eq!(shown(b"-\x1b[4b|"), "-----|");
+        assert_eq!(shown("─\x1b[2b|".as_bytes()), "───|");
+        assert_eq!(shown(b"a\x1b[2ab\x1b[1ec"), "a  b\n    c");
+        assert_eq!(shown(b"\x1b[2;3fx"), "\n  x");
+        // 前面什么都没有就没得重复；次数再大也不会卡住。
+        assert_eq!(shown(b"\x1b[9bx"), "x");
+        assert!(shown(b"z\x1b[65535b").ends_with('z'));
+    }
+
     /// 滚动区从第一行开始时，滚出屏顶的行照样进历史——真实终端（xterm、
     /// iTerm2、Alacritty）都这么做，codex 的内联模式就靠这个把历史推到画面
     /// 上方。上游 vt100 在任何滚动区下都把这些行扔掉，dct 里于是翻不到 codex

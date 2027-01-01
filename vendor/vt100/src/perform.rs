@@ -5,6 +5,8 @@ const CLIPBOARD_SELECTOR: &[u8] = b"cpqs01234567";
 pub struct WrappedScreen<CB: crate::callbacks::Callbacks = ()> {
     pub screen: crate::screen::Screen,
     pub callbacks: CB,
+    // dct patch: what `CSI b` (REP) repeats.
+    last_char: Option<char>,
 }
 
 impl WrappedScreen<()> {
@@ -26,6 +28,7 @@ impl<CB: crate::callbacks::Callbacks> WrappedScreen<CB> {
                 scrollback_len,
             ),
             callbacks,
+            last_char: None,
         }
     }
 }
@@ -36,6 +39,7 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
             self.callbacks.unhandled_char(&mut self.screen, c);
         } else {
             self.screen.text(c);
+            self.last_char = Some(c);
         }
     }
 
@@ -123,6 +127,25 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
                 'S' => self.screen.su(canonicalize_params_1(params, 1)),
                 'T' => self.screen.sd(canonicalize_params_1(params, 1)),
                 'X' => self.screen.ech(canonicalize_params_1(params, 1)),
+                // dct patch: HPA, HPR, VPR, HVP and REP. Programs that read
+                // `TERM` (Antigravity CLI under tmux, ghostty or kitty) use
+                // them, and ignoring one leaves the rest of the line in the
+                // wrong column.
+                '`' => self.screen.cha(canonicalize_params_1(params, 1)),
+                'a' => self.screen.cuf(canonicalize_params_1(params, 1)),
+                'e' => self.screen.cud(canonicalize_params_1(params, 1)),
+                'f' => self.screen.cup(canonicalize_params_2(params, 1, 1)),
+                'b' => {
+                    if let Some(c) = self.last_char {
+                        // More than a screenful only scrolls the same text by.
+                        let (rows, cols) = self.screen.size();
+                        let most = u32::from(rows) * u32::from(cols);
+                        let n = u32::from(canonicalize_params_1(params, 1));
+                        for _ in 0..n.min(most) {
+                            self.screen.text(c);
+                        }
+                    }
+                }
                 'd' => self.screen.vpa(canonicalize_params_1(params, 1)),
                 'm' => self.screen.sgr(params, unhandled),
                 'r' => self.screen.decstbm(canonicalize_params_decstbm(
