@@ -2725,6 +2725,11 @@ pub mod msg {
                 en: "This session already has 10 unfinished tasks out. Wait for some to finish or cancel them first".to_string(),
                 zh: "这个会话派出去、还没结束的任务已经有 10 件了。等几件做完，或者先取消几件".to_string(),
             ),
+            TasksLocked(p) => t!(
+                lang,
+                en: format!("dct cannot read its task records ({p}). They may have been written by a newer dct. Nothing was done. Update dct and restart it"),
+                zh: format!("任务记录读不了（{p}），可能是更新的 dct 写的。这次什么都没做。请升级 dct，再重启它"),
+            ),
             EmptyText => t!(
                 lang,
                 en: "The text is empty".to_string(),
@@ -4301,6 +4306,7 @@ mod tests {
             Mesh(crate::proto::MeshProblem::TaskClosed),
             Mesh(crate::proto::MeshProblem::TooManyTasks),
             Mesh(crate::proto::MeshProblem::EmptyText),
+            Mesh(crate::proto::MeshProblem::TasksLocked("/p".into())),
             Mesh(crate::proto::MeshProblem::BadInviteCode),
             Mesh(crate::proto::MeshProblem::WrongInviteCode),
             Mesh(crate::proto::MeshProblem::NoInvite { unanswered: 0 }),

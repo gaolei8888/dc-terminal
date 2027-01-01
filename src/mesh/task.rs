@@ -45,8 +45,14 @@ const NOTICE_TRIES: u8 = 3;
 /// （`deliver::guard_body`）。
 pub(super) const NOTICE_HEAD: &str = "[dct 提醒";
 
+/// 记录的格式。加可以缺的字段不用动它；旧 dct 读不懂的改动才加一。
+pub(super) const BOOK_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Book {
+    /// 比 [`BOOK_VERSION`] 大 = 更新的 dct 写的，不碰它（`Store::load_tasks`）。
+    #[serde(default)]
+    pub(super) version: u32,
     #[serde(default)]
     sent: Vec<Sent>,
     #[serde(default)]
@@ -186,7 +192,7 @@ struct Job {
 
 enum What {
     Assign { from: String, id: String },
-    Cancel { from: String, id: String },
+    Cancel { id: String },
     Nudge,
     Result { id: String },
     Overdue { id: String },
@@ -208,9 +214,13 @@ fn valid_id(id: &str) -> bool {
 impl Mesh {
     /// 改任务记录的唯一一条路：改副本、落盘、再换上。存不下就什么都没改。
     fn commit_tasks<T>(&mut self, f: impl FnOnce(&mut Book) -> T) -> Result<T, MeshProblem> {
+        if let Some(p) = &self.tasks_locked {
+            return Err(MeshProblem::TasksLocked(p.display().to_string()));
+        }
         let mut b = self.tasks.clone();
         let r = f(&mut b);
         if b != self.tasks {
+            b.version = BOOK_VERSION;
             if let Some(s) = &self.store {
                 if let Err(e) = s.save_tasks(&b) {
                     self.journal.mesh(&format!("tasks_not_saved err={e}"));
@@ -609,7 +619,7 @@ impl Mesh {
         let now = (self.clock)();
         let (kind, id) = match &j.what {
             What::Assign { id, .. } => ("assign", id.as_str()),
-            What::Cancel { id, .. } => ("cancel", id.as_str()),
+            What::Cancel { id } => ("cancel", id.as_str()),
             What::Nudge => ("nudge", ""),
             What::Result { id } => ("result", id.as_str()),
             What::Overdue { id } => ("overdue", id.as_str()),
@@ -638,25 +648,12 @@ impl Mesh {
                     }
                 }
             }
-            What::Cancel { from, id } => {
-                for r in b
-                    .received
-                    .iter_mut()
-                    .filter(|r| r.id == *id && r.from == *from)
-                {
-                    r.tell_cancel = false;
-                }
-            }
-            What::Nudge => {}
+            // 这几样挑的时候就已经记成说过了。
+            What::Cancel { .. } | What::Nudge | What::Overdue { .. } => {}
             What::Result { id } => {
                 for s in b.sent.iter_mut().filter(|s| s.id == *id) {
                     s.tries += 1;
                     s.tell_result = !ok && s.tries < NOTICE_TRIES;
-                }
-            }
-            What::Overdue { id } => {
-                for s in b.sent.iter_mut().filter(|s| s.id == *id) {
-                    s.tell_overdue = false;
                 }
             }
         });
@@ -835,6 +832,8 @@ fn pick(
     idle: &HashMap<u32, u64>,
     now: u64,
 ) -> Vec<Job> {
+    // 每一样都**先记上再敲**（`commit_tasks` 存不下就一件也不敲）：宁可少说
+    // 一次，不说两次。
     let mut jobs = Vec::new();
     let mut free = |seat: &Seat| {
         seat.find(sessions).is_some_and(|s| deliver::ready(s.state)) && taken.insert(seat.id)
@@ -842,8 +841,9 @@ fn pick(
     let name = |ep: &str| names.get(ep).cloned().unwrap_or_default();
     let head = deliver::MARKER_HEAD;
 
-    for r in b.received.iter().filter(|r| r.tell_cancel) {
+    for r in b.received.iter_mut().filter(|r| r.tell_cancel) {
         if free(&r.seat) {
+            r.tell_cancel = false;
             jobs.push(Job {
                 session: r.seat.id,
                 text: format!(
@@ -851,15 +851,13 @@ fn pick(
                     who(&name(&r.from), &r.from_label),
                     r.id
                 ),
-                what: What::Cancel {
-                    from: r.from.clone(),
-                    id: r.id.clone(),
-                },
+                what: What::Cancel { id: r.id.clone() },
             });
         }
     }
-    for s in b.sent.iter().filter(|s| s.tell_result) {
+    for s in b.sent.iter_mut().filter(|s| s.tell_result) {
         if s.from.as_ref().is_some_and(&mut free) {
+            s.tell_result = false;
             jobs.push(Job {
                 session: s.from.as_ref().map_or(0, |x| x.id),
                 text: result_text(s, &name(&s.to)),
@@ -880,8 +878,9 @@ fn pick(
             });
         }
     }
-    for s in b.sent.iter().filter(|s| s.tell_overdue) {
+    for s in b.sent.iter_mut().filter(|s| s.tell_overdue) {
         if s.from.as_ref().is_some_and(&mut free) {
+            s.tell_overdue = false;
             jobs.push(Job {
                 session: s.from.as_ref().map_or(0, |x| x.id),
                 text: format!(

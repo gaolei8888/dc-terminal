@@ -190,6 +190,8 @@ pub struct Mesh {
     tasks: task::Book,
     /// 任务记录坏了，被挪到了这里。
     tasks_damaged: Option<std::path::PathBuf>,
+    /// 任务记录读不了（更新的 dct 写的，或者磁盘出错）：派活先停用，别的照常。
+    tasks_locked: Option<std::path::PathBuf>,
     /// 会话从什么时候起一直闲着（unix 秒），催活用。
     idle_since: HashMap<u32, u64>,
 }
@@ -244,6 +246,7 @@ impl Mesh {
             spent_codes: Vec::new(),
             tasks: Default::default(),
             tasks_damaged: None,
+            tasks_locked: None,
             idle_since: HashMap::new(),
         }
     }
@@ -253,9 +256,13 @@ impl Mesh {
         let keys = store.load_or_create_keys(&os_rand)?;
         let name = store.name()?;
         let roster = store.roster()?;
-        let (tasks, damaged) = store.load_tasks()?;
+        // 读不了只停派活这一样：留言、远程操作不该跟着一起没了。
+        let (tasks, damaged, locked) = match store.load_tasks() {
+            Ok((t, d)) => (t, d, None),
+            Err(_) => (Default::default(), None, Some(store.tasks_path())),
+        };
         let mut m = Mesh::new(keys, name, roster);
-        (m.tasks, m.tasks_damaged) = (tasks, damaged);
+        (m.tasks, m.tasks_damaged, m.tasks_locked) = (tasks, damaged, locked);
         m.auto_name = !store.has_chosen_name();
         Ok(m.with_store(store))
     }

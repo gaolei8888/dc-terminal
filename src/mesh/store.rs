@@ -178,6 +178,16 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
             Err(e) => return Err(e).with_context(|| format!("读不了 {}", path.display())),
         };
+        // 更新的 dct 写的：不是坏了，原样留着，等用户升级。
+        let version = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("version")?.as_u64())
+            .unwrap_or(0);
+        anyhow::ensure!(
+            version <= super::task::BOOK_VERSION.into(),
+            "{} 是更新的 dct 写的",
+            path.display()
+        );
         if let Ok(b) = serde_json::from_slice(&bytes) {
             return Ok((b, None));
         }
@@ -189,6 +199,10 @@ impl Store {
         std::fs::rename(&path, &aside)
             .with_context(|| format!("挪不开坏了的 {}", path.display()))?;
         Ok((Default::default(), Some(aside)))
+    }
+
+    pub fn tasks_path(&self) -> PathBuf {
+        self.dir.join(TASKS)
     }
 
     pub fn save_tasks(&self, b: &super::task::Book) -> Result<()> {

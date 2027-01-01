@@ -127,7 +127,11 @@ fn boot(
     r.members.push(mb);
     let signed = roster::sign(r, &ma, &ka);
     let store = Store::at(dir.path().join(who.to_string()));
-    let (book, damaged) = store.load_tasks().unwrap();
+    // 跟 `Mesh::load` 一样：读不了只停派活。
+    let (book, damaged, locked) = match store.load_tasks() {
+        Ok((b, d)) => (b, d, None),
+        Err(_) => (Default::default(), None, Some(store.tasks_path())),
+    };
     let (now, seeds) = (now.clone(), seeds.clone());
     let mut m = Mesh::new(keys(who), "x".into(), Some(signed))
         .with_store(store)
@@ -138,7 +142,7 @@ fn boot(
             use sha2::{Digest, Sha256};
             Sha256::digest(seeds.fetch_add(1, SeqCst).to_le_bytes()).into()
         });
-    (m.tasks, m.tasks_damaged) = (book, damaged);
+    (m.tasks, m.tasks_damaged, m.tasks_locked) = (book, damaged, locked);
     Arc::new(Mutex::new(m))
 }
 
@@ -560,4 +564,63 @@ fn old_finished_tasks_are_dropped_but_unfinished_ones_stay() {
     let (all, _) = l.a.lock().unwrap().task_list();
     assert_eq!(all.len(), KEEP_CLOSED + 1);
     assert!(all.iter().any(|t| t.id == open.id));
+}
+
+/// 结果只敲一次：存不下的时候一次都不敲，敲完没来得及记就断电也不重敲。
+#[test]
+fn a_result_is_typed_at_most_once() {
+    let mut l = Lab::new();
+    let (t, _) = l.send("B/#7", "x");
+    l.run();
+    l.done(&t.id, "ok").unwrap();
+    sync(&l.b, &l.nb, &mut Pace::default());
+
+    // 存不下：临时文件的位置被一个文件夹占着。
+    let tmp = l.dir.path().join("1").join("tasks.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    for _ in 0..3 {
+        tick(&l.a);
+        l.ia.set_state(1, SessionState::Idle);
+    }
+    assert!(texts(&l.ia).is_empty());
+    std::fs::remove_dir(&tmp).unwrap();
+
+    // 敲的那一刻断电：盘上留下的是敲之前存的那一份。
+    let file = l.dir.path().join("1").join("tasks.json");
+    let at_typing: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let (f, saved) = (file.clone(), at_typing.clone());
+    *l.ia.on_type.lock().unwrap() =
+        Some(Arc::new(move |_, _| *saved.lock().unwrap() = std::fs::read(&f).unwrap()));
+    tick(&l.a);
+    std::fs::write(&file, &*at_typing.lock().unwrap()).unwrap();
+    l.reboot_a();
+    l.ia.set_state(1, SessionState::Idle);
+    tick(&l.a);
+    assert_eq!(texts(&l.ia).len(), 1);
+}
+
+/// 更新的 dct 写的、读不了的：原样留着，只停派活，别的照常。
+#[test]
+fn a_newer_or_unreadable_file_is_left_alone_and_stops_only_tasks() {
+    let mut l = Lab::new();
+    let dir = l.dir.path().join("1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("tasks.json");
+    let newer = br#"{"version":99,"sent":"?"}"#;
+    std::fs::write(&f, newer).unwrap();
+    l.reboot_a();
+    let r = assign(&l.a, &l.na, "B/#7", "x", 60, None).map(|_| ());
+    assert!(matches!(r, Err(MeshProblem::TasksLocked(_))), "{r:?}");
+    assert_eq!(std::fs::read(&f).unwrap(), newer);
+    std::fs::remove_file(&f).unwrap();
+    std::fs::create_dir(&f).unwrap();
+    assert!(Mesh::load(Store::at(dir)).is_ok(), "留言和远程操作还能用");
+}
+
+/// 分支第一版写的文件里没有新加的那几项，照样读得出来。
+#[test]
+fn a_file_from_before_these_fields_still_loads() {
+    let old = r#"{"sent":[{"id":"a1b2c3","to":"e","session":"s","from":null,"body":"b","created_at":1,"timeout_s":60,"state":"Pending","seq":0,"result":null,"overdue":false,"cancel_owed":false,"tell_result":false,"tell_overdue":false,"tries":0}],"received":[]}"#;
+    let b: Book = serde_json::from_str(old).unwrap();
+    assert_eq!((b.version, b.sent.len()), (0, 1));
 }

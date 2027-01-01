@@ -1545,6 +1545,8 @@ pub enum MeshProblem {
     TaskNotStarted,
     /// 已经有结果或者取消了。
     TaskClosed,
+    /// 任务记录读不了（更新的 dct 写的，或者磁盘出错），先不动它。
+    TasksLocked(String),
     /// 这个会话派出去还没结束的活太多了。
     TooManyTasks,
     EmptyText,
