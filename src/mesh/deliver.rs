@@ -344,6 +344,37 @@ pub trait Inbox: Send + Sync {
     fn settling(&self) -> bool {
         false
     }
+    /// 「这个项目你现在能接吗」，数字现读。**会等几秒，不能在 `Mesh` 锁里调。**
+    fn offer(&self, project: &str) -> super::task::choose::Offer {
+        let _ = project;
+        Default::default()
+    }
+    /// 名字对得上的项目文件夹。
+    fn find_project(&self, name: &str) -> Option<PathBuf> {
+        let _ = name;
+        None
+    }
+    /// 给派来的活新开一个会话，`key` 跟着会话走（重启也在）。慢，同上。
+    fn open_session(&self, dir: &Path, agent: &str, key: &str) -> Result<u32, String> {
+        let _ = (dir, agent, key);
+        Err("not supported".into())
+    }
+    /// 为派来的活开的会话：`(编号, key)`。
+    fn task_sessions(&self) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+    /// 刚开的会话，输入框看得见了、能替人打字了。
+    fn at_input(&self, id: u32) -> bool {
+        let _ = id;
+        false
+    }
+    fn stop_session(&self, id: u32) {
+        let _ = id;
+    }
+    /// dct 说给 agent、说给用户的话用哪种语言。
+    fn lang(&self) -> crate::i18n::Lang {
+        crate::i18n::Lang::Zh
+    }
     /// 执行组里另一台电脑（`from` 是它的 endpoint）发来的一条远程调用。
     /// 实现方先过 `remote::allowed`，再交给守护进程的 `handle`
     /// （`Origin::Remote`）。在 `remote_host` 的工作线程上调，**不攥着
@@ -734,20 +765,32 @@ fn peer_view(name: String, online: bool, status: Option<StatusBody>) -> PeerView
     }
 }
 
-/// 别的电脑报的负载：字洗掉控制字符、截短，清单限条数，百分比封顶。
-/// `load_percent` 不封：排队的进程比核多时它本来就超过 100。
-fn clean_load(mut l: PeerLoad) -> PeerLoad {
-    let word = |s: &str, cap: usize| -> String { clean_name(s).chars().take(cap).collect() };
-    let list = |v: Vec<String>, cap: usize| -> Vec<String> {
-        v.iter().take(MAX_LOAD_LIST).map(|s| word(s, cap)).collect()
-    };
-    let m = &mut l.machine;
+/// 洗一个名字，截到 `cap` 个字。
+fn word(s: &str, cap: usize) -> String {
+    clean_name(s).chars().take(cap).collect()
+}
+
+/// 别的电脑报的 agent 名。
+pub(super) fn clean_agent(s: &str) -> String {
+    word(s, MAX_LABEL_CHARS)
+}
+
+pub(super) fn clean_machine(m: &mut crate::sys::load::MachineLoad) {
     m.arch = word(&m.arch, MAX_OS_CHARS);
     m.mem_free_percent = m.mem_free_percent.map(|p| p.min(100));
     if let Some(g) = &mut m.gpu {
         g.name = word(&g.name, MAX_LABEL_CHARS);
         g.busy_percent = g.busy_percent.map(|p| p.min(100));
     }
+}
+
+/// 别的电脑报的负载：字洗掉控制字符、截短，清单限条数，百分比封顶。
+/// `load_percent` 不封：排队的进程比核多时它本来就超过 100。
+fn clean_load(mut l: PeerLoad) -> PeerLoad {
+    let list = |v: Vec<String>, cap: usize| -> Vec<String> {
+        v.iter().take(MAX_LOAD_LIST).map(|s| word(s, cap)).collect()
+    };
+    clean_machine(&mut l.machine);
     l.projects = list(l.projects, MAX_PROJECT_CHARS);
     l.agents = list(l.agents, MAX_LABEL_CHARS);
     l
@@ -1000,6 +1043,14 @@ pub mod testing {
         pub on_remote: Mutex<Option<OnRemote>>,
         /// `Inbox::load` 回的东西。
         pub load: Mutex<Option<PeerLoad>>,
+        /// 项目文件夹。`find_project` / `offer` 从这里找。
+        pub projects: Mutex<Vec<String>>,
+        pub offer: Mutex<crate::mesh::task::choose::Offer>,
+        /// 为派来的活开的会话。测试里的会话一开出来就空闲。
+        pub tagged: Mutex<Vec<(u32, String)>>,
+        /// 输入框出来了的会话。
+        pub at_input: Mutex<HashSet<u32>>,
+        pub stopped: Mutex<Vec<u32>>,
     }
 
     type OnRemote = Arc<dyn Fn(&crate::proto::Request) + Send + Sync>;
@@ -1079,6 +1130,45 @@ pub mod testing {
             self.settling.load(std::sync::atomic::Ordering::SeqCst)
         }
 
+        fn offer(&self, project: &str) -> crate::mesh::task::choose::Offer {
+            use crate::mesh::task::{auto::busy_in, choose::Offer};
+            let dir = self.find_project(project).map(|d| d.to_string_lossy().into_owned());
+            Offer {
+                has_project: dir.is_some(),
+                project_busy: dir.is_some_and(|d| busy_in(&self.sessions(), &d)),
+                ..self.offer.lock().unwrap().clone()
+            }
+        }
+
+        fn find_project(&self, name: &str) -> Option<PathBuf> {
+            let all = self.projects.lock().unwrap();
+            let hit = |d: &&String| crate::mesh::task::auto::project_of(d) == name;
+            all.iter().find(hit).map(PathBuf::from)
+        }
+
+        fn open_session(&self, dir: &Path, _: &str, key: &str) -> Result<u32, String> {
+            if let Some(Err(e)) = self.fail.lock().unwrap().clone() {
+                return Err(e);
+            }
+            let id = 100 + self.tagged.lock().unwrap().len() as u32;
+            self.add(id, "", &dir.to_string_lossy(), SessionState::Idle, true);
+            self.tagged.lock().unwrap().push((id, key.to_string()));
+            Ok(id)
+        }
+
+        fn task_sessions(&self) -> Vec<(u32, String)> {
+            self.tagged.lock().unwrap().clone()
+        }
+
+        fn at_input(&self, id: u32) -> bool {
+            self.at_input.lock().unwrap().contains(&id)
+        }
+
+        fn stop_session(&self, id: u32) {
+            self.stopped.lock().unwrap().push(id);
+            self.set_state(id, SessionState::Stopped);
+        }
+
         /// 不做授权判定（那是守护进程实现的事，在 `daemon` 里测）；只记账、
         /// 给几种请求回个像样的答复。
         fn remote_call(&self, from: &str, req: crate::proto::Request) -> crate::proto::Response {
@@ -1093,6 +1183,7 @@ pub mod testing {
                 .push((from.to_string(), serde_json::to_string(&req).unwrap()));
             match req {
                 Request::List => Response::Sessions(self.sessions()),
+                Request::TaskProbe { project } => Response::TaskOffer(self.offer(&project)),
                 Request::Screens { ids } => Response::Screens {
                     screens: ids
                         .into_iter()

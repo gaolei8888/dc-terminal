@@ -2725,6 +2725,11 @@ pub mod msg {
                 en: "This session already has 10 unfinished tasks out. Wait for some to finish or cancel them first".to_string(),
                 zh: "这个会话派出去、还没结束的任务已经有 10 件了。等几件做完，或者先取消几件".to_string(),
             ),
+            FromTaskSession => t!(
+                lang,
+                en: "This session was itself opened for a task, so it cannot send out more tasks".to_string(),
+                zh: "这个会话本身就是派出来干活的，不能再派任务".to_string(),
+            ),
             TasksLocked(p) => t!(
                 lang,
                 en: format!("dct cannot read its task records ({p}). They may have been written by a newer dct. Nothing was done. Update dct and restart it"),
@@ -3052,6 +3057,7 @@ pub mod msg {
             Done => t!(lang, en: "done (as reported)".to_string(), zh: "完成（对方自己报的）".to_string()),
             Failed(why) => task_fail(lang, why),
             Cancelled => t!(lang, en: "cancelled".to_string(), zh: "已取消".to_string()),
+            Waiting => t!(lang, en: "queued".to_string(), zh: "排队".to_string()),
         };
         match overdue {
             true => t!(lang, en: format!("{base}, overdue"), zh: format!("{base}，已超时")),
@@ -3066,6 +3072,8 @@ pub mod msg {
             SessionClosed => t!(lang, en: "the session closed without handing it in".to_string(), zh: "没交活，会话就关了".to_string()),
             TypeFailed => t!(lang, en: "could not be typed into the session".to_string(), zh: "没能送进会话".to_string()),
             Expired => t!(lang, en: "never reached the computer".to_string(), zh: "7 天都没送到".to_string()),
+            NoComputer => t!(lang, en: "no computer can take it".to_string(), zh: "没有一台电脑合适".to_string()),
+            NotOpened => t!(lang, en: "the session could not be opened".to_string(), zh: "会话没开起来".to_string()),
             PeerRemoved => t!(lang, en: "that computer is no longer in the group".to_string(), zh: "那台电脑不在组里了".to_string()),
             Refused(NoSuchSession(c)) if c.is_empty() => t!(lang, en: "no such session, dct peers shows what is open".to_string(), zh: "没有这个会话，dct peers 能看到开着哪些".to_string()),
             Refused(NoSuchSession(c)) => {
@@ -3076,9 +3084,142 @@ pub mod msg {
             Refused(NotAgent) => t!(lang, en: "that is not an agent session".to_string(), zh: "那不是智能体会话".to_string()),
             Refused(Full) => t!(lang, en: "that session has too many tasks waiting".to_string(), zh: "那个会话排着的任务太多了".to_string()),
             Refused(NotSaved) => t!(lang, en: "that computer could not save it".to_string(), zh: "那台电脑存不下任务记录".to_string()),
+            Refused(Cannot(w)) => task_why(lang, w),
             Refused(BadText) => t!(lang, en: "the text was not accepted".to_string(), zh: "内容不对".to_string()),
         };
         t!(lang, en: format!("failed: {why}"), zh: format!("失败：{why}"))
+    }
+
+    /// 一台电脑为什么没选上。
+    pub fn task_why(lang: Lang, w: &crate::mesh::task::choose::Why) -> String {
+        use crate::mesh::task::choose::Why::*;
+        let c = crate::session::sanitize;
+        match w {
+            NoSuchComputer => t!(lang, en: "no computer by that name".into(), zh: "组里没有这台电脑".into()),
+            Offline => t!(lang, en: "not reachable right now".into(), zh: "现在联系不上".into()),
+            SwitchOff => t!(
+                lang,
+                en: "\"let my other computers operate this one\" is off there".into(),
+                zh: "那台没打开「允许我的其他电脑操作这台」".into(),
+            ),
+            NeedsUpdate => t!(lang, en: "its dct needs an update".into(), zh: "那台的 dct 要升级".into()),
+            NoProject => t!(lang, en: "does not have this project".into(), zh: "没有这个项目".into()),
+            NoGpu => t!(lang, en: "no graphics card found".into(), zh: "没找到显卡".into()),
+            WrongOs => t!(lang, en: "a different operating system".into(), zh: "系统不对".into()),
+            NoAgent(a) => t!(
+                lang,
+                en: format!("{} is not installed, or cannot take tasks", c(a)),
+                zh: format!("没装 {}，或者它还不能自动接任务", c(a)),
+            ),
+            NotSignedIn(a) => t!(
+                lang,
+                en: format!("{} is not signed in there", c(a)),
+                zh: format!("{} 在那台上还没登录", c(a)),
+            ),
+            Restarting => t!(lang, en: "dct is restarting there".into(), zh: "那台的 dct 正在重启".into()),
+            ProjectBusy => t!(lang, en: "a session is working on this project there".into(), zh: "这个项目里有会话正在干活".into()),
+            LowMemory(p) => t!(lang, en: format!("only {p}% memory free"), zh: format!("空闲内存只剩 {p}%")),
+        }
+    }
+
+    /// 没挑中的电脑各是为什么，一台一行。
+    pub fn task_whys(lang: Lang, t: &crate::proto::TaskView) -> String {
+        let why = t.auto.iter().flat_map(|a| &a.why);
+        why.map(|(n, w)| format!("\n    {}：{}", crate::mesh::deliver::clean_name(n), task_why(lang, w))).collect()
+    }
+
+    /// 自动派的活有了新情况时说的那一句：底栏和手机都用它。
+    pub fn task_news(
+        lang: Lang,
+        t: &crate::proto::TaskView,
+        m: crate::mesh::task::auto::Moment,
+    ) -> String {
+        use crate::mesh::task::auto::Moment::*;
+        let (id, at) = (&t.id, &t.peer);
+        let result = t.result.as_deref().unwrap_or("").lines().next().unwrap_or("");
+        match m {
+            Sent => t!(lang, en: format!("Task #{id} went to {at}"), zh: format!("任务 #{id} 派给了 {at}")),
+            Done => t!(
+                lang,
+                en: format!("Task #{id} done (as reported by {at}): {result}"),
+                zh: format!("任务 #{id} 完成（{at} 自己报的）：{result}"),
+            ),
+            Failed => {
+                let why = match &t.state {
+                    crate::proto::TaskState::Failed(f) => task_fail(lang, f),
+                    _ => String::new(),
+                };
+                let tail = if result.is_empty() { task_whys(lang, t) } else { format!("：{result}") };
+                t!(lang, en: format!("Task #{id} {why}{tail}"), zh: format!("任务 #{id} {why}{tail}"))
+            }
+            NeedsYou => t!(
+                lang,
+                en: format!("Task #{id} needs you: {at} is waiting. It may be a question, a sign-in or trust screen, or an error"),
+                zh: format!("任务 #{id} 要你回答：{at} 在等你，可能是问题，可能是登录或信任文件夹的画面，也可能报错了"),
+            ),
+            Quiet => t!(
+                lang,
+                en: format!("Task #{id} stopped without reporting. Have a look: {at}"),
+                zh: format!("任务 #{id} 停下了没回报，去看一眼：{at}"),
+            ),
+            Lost => t!(
+                lang,
+                en: format!("Task #{id}: {at} cannot be reached. It may still be working, so the task was not given to another computer"),
+                zh: format!("任务 #{id}：{at} 联系不上。它可能还在做，所以没有换一台重做"),
+            ),
+        }
+    }
+
+    /// 自动派的那一刻，命令行说的话。
+    pub fn task_placed(lang: Lang, t: &crate::proto::TaskView) -> String {
+        let id = &t.id;
+        let Some(pc) = t.auto.as_ref().and_then(|a| a.computer.as_deref()) else {
+            let whys = task_whys(lang, t);
+            return t!(
+                lang,
+                en: format!("Task #{id} is queued; checking again every minute{whys}"),
+                zh: format!("任务 #{id} 在排队，每分钟再看一次{whys}"),
+            );
+        };
+        if t.state == crate::proto::TaskState::Pending {
+            return t!(
+                lang,
+                en: format!("Task #{id} was given to {pc}, but {pc} has not confirmed it. dct keeps asking that same computer, so it is never done twice"),
+                zh: format!("任务 #{id} 给了 {pc}，{pc} 还没确认收到。dct 会接着找同一台，不会做两遍"),
+            );
+        }
+        let free = t.auto.as_ref().and_then(|a| a.free_percent).map_or_else(String::new, |p| {
+            t!(lang, en: format!("{p}% memory free, "), zh: format!("空闲内存 {p}%，"))
+        });
+        t!(
+            lang,
+            en: format!("Task #{id} went to {pc} ({free}no other session is working on this project)"),
+            zh: format!("任务 #{id} 派给了 {pc}（{free}没有别的会话在动这个项目）"),
+        )
+    }
+
+    /// 会话此刻的样子，接在状态后面。
+    pub fn task_now(lang: Lang, t: &crate::proto::TaskView) -> String {
+        use crate::proto::TaskNow::*;
+        if t.lost {
+            return t!(lang, en: ", cannot be reached", zh: "，联系不上").to_string();
+        }
+        match t.now {
+            None => "",
+            Some(Working) => t!(lang, en: ", working", zh: "，在做"),
+            Some(NeedsYou) => t!(lang, en: ", needs your answer", zh: "，要你回答"),
+            Some(Quiet) => t!(lang, en: ", stopped without reporting", zh: "，停下了没回报"),
+        }
+        .to_string()
+    }
+
+    /// 新开会话做的活，附在用户原文后面的那一段。
+    pub fn task_brief(lang: Lang) -> String {
+        t!(
+            lang,
+            en: "Before you start, check whether the code is up to date, and pull only if the working tree is clean. Do not push, merge or publish unless told to above.".to_string(),
+            zh: "开工前先看代码是不是最新的，工作区干净才拉取。上面没让你推送、合并、发布，就不要做。".to_string(),
+        )
     }
 
     /// 负载那一行后面的岁数。
@@ -4319,6 +4460,7 @@ mod tests {
             Mesh(crate::proto::MeshProblem::TaskClosed),
             Mesh(crate::proto::MeshProblem::TooManyTasks),
             Mesh(crate::proto::MeshProblem::EmptyText),
+            Mesh(crate::proto::MeshProblem::FromTaskSession),
             Mesh(crate::proto::MeshProblem::TasksLocked("/p".into())),
             Mesh(crate::proto::MeshProblem::BadInviteCode),
             Mesh(crate::proto::MeshProblem::WrongInviteCode),

@@ -10,17 +10,17 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 const T0: u64 = 1_800_000_000;
 
 /// 两台电脑：A 上有 #1（派活的），B 上有 #7（做活的），都闲着。
-struct Lab {
-    hub: Arc<FakeHub>,
-    a: Arc<Mutex<Mesh>>,
-    b: Arc<Mutex<Mesh>>,
-    ia: Arc<FakeInbox>,
-    ib: Arc<FakeInbox>,
-    na: FakeNet,
-    nb: FakeNet,
-    now: Arc<AtomicU64>,
-    dir: tempfile::TempDir,
-    seeds: Arc<AtomicU64>,
+pub(super) struct Lab {
+    pub hub: Arc<FakeHub>,
+    pub a: Arc<Mutex<Mesh>>,
+    pub b: Arc<Mutex<Mesh>>,
+    pub ia: Arc<FakeInbox>,
+    pub ib: Arc<FakeInbox>,
+    pub na: FakeNet,
+    pub nb: FakeNet,
+    pub now: Arc<AtomicU64>,
+    pub dir: tempfile::TempDir,
+    pub seeds: Arc<AtomicU64>,
 }
 
 fn keys(b: u8) -> MachineKeys {
@@ -44,7 +44,7 @@ fn inbox(id: u32) -> Arc<FakeInbox> {
 }
 
 impl Lab {
-    fn new() -> Lab {
+    pub fn new() -> Lab {
         let (ia, ib) = (inbox(1), inbox(7));
         let hub = FakeHub::new();
         let dir = tempfile::tempdir().unwrap();
@@ -73,13 +73,13 @@ impl Lab {
         assign(&self.a, &self.na, to, text, 7200, Some(1)).unwrap()
     }
 
-    fn online(&self, m: &Arc<Mutex<Mesh>>, on: bool) {
+    pub fn online(&self, m: &Arc<Mutex<Mesh>>, on: bool) {
         let ep = m.lock().unwrap().endpoint().to_string();
         self.hub.set_online(&ep, on);
     }
 
     /// 两边各跑几拍：敲字、补送。
-    fn run(&self) {
+    pub fn run(&self) {
         for _ in 0..4 {
             tick(&self.a);
             tick(&self.b);
@@ -97,17 +97,17 @@ impl Lab {
         v.into_iter().find(|t| t.id == id && t.sent).unwrap().state
     }
 
-    fn pass(&self, secs: u64) {
+    pub fn pass(&self, secs: u64) {
         self.now.fetch_add(secs, SeqCst);
     }
 
     /// 重启一台：从磁盘读回来，别的都是新的。
-    fn reboot_a(&mut self) {
+    pub fn reboot_a(&mut self) {
         self.a = boot(1, &self.dir, &self.ia, &self.now, &self.seeds);
         self.hub.register(self.a.clone());
     }
 
-    fn reboot_b(&mut self) {
+    pub fn reboot_b(&mut self) {
         self.b = boot(2, &self.dir, &self.ib, &self.now, &self.seeds);
         self.hub.register(self.b.clone());
     }
@@ -146,7 +146,7 @@ fn boot(
     Arc::new(Mutex::new(m))
 }
 
-fn texts(i: &FakeInbox) -> Vec<String> {
+pub(super) fn texts(i: &FakeInbox) -> Vec<String> {
     i.typed().into_iter().map(|(_, t)| t).collect()
 }
 
@@ -264,7 +264,7 @@ fn a_crash_while_typing_is_not_typed_again_but_nudged_with_the_text() {
     let mut l = Lab::new();
     let (t, _) = l.send("B/#7", "删旧日志");
     // 挑出来、标成正在敲，然后断电。
-    assert_eq!(l.b.lock().unwrap().plan_tasks().len(), 1);
+    assert_eq!(l.b.lock().unwrap().plan_tasks(&HashSet::new()).len(), 1);
     l.reboot_b();
     l.run();
     assert!(texts(&l.ib).is_empty());
@@ -453,6 +453,7 @@ fn another_computer_cannot_report_or_cancel() {
         state: TaskState::Done,
         session: "#1".into(),
         text: Some("假的".into()),
+        now: None,
     };
     let w = Wire::Report {
         id: t.id.clone(),

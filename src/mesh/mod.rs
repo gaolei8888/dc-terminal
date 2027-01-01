@@ -192,6 +192,12 @@ pub struct Mesh {
     tasks_damaged: Option<std::path::PathBuf>,
     /// 任务记录读不了（更新的 dct 写的，或者磁盘出错）：派活先停用，别的照常。
     tasks_locked: Option<std::path::PathBuf>,
+    /// 回绝过的任务，见 `task::auto::Refused`。
+    refused_tasks: std::collections::VecDeque<task::auto::Refused>,
+    /// 正在挑电脑的任务编号。
+    placing: std::collections::HashSet<String>,
+    /// 做着活的电脑连着几次没回音。
+    missed: HashMap<String, u32>,
     /// 会话从什么时候起一直闲着（unix 秒），催活用。
     idle_since: HashMap<u32, u64>,
 }
@@ -247,6 +253,9 @@ impl Mesh {
             tasks: Default::default(),
             tasks_damaged: None,
             tasks_locked: None,
+            refused_tasks: Default::default(),
+            placing: Default::default(),
+            missed: HashMap::new(),
             idle_since: HashMap::new(),
         }
     }
@@ -580,7 +589,13 @@ pub fn worst_case(req: &crate::proto::Request) -> Option<std::time::Duration> {
         // 中转回 `Busy` 时换个 id 再问一次。
         R::MeshSend { .. } => deliver::SEND_ASK_TIMEOUT * 2,
         R::TaskSend { .. } => deliver::SEND_ASK_TIMEOUT,
-        R::TaskList | R::TaskCancel { .. } | R::TaskDone { .. } => call,
+        // 并排探问一轮，再送出去。被抢先换下一台的话会更长，少见。
+        R::TaskNew { .. } => {
+            call * REMOTE_CALL_ATTEMPTS as u32
+                + std::time::Duration::from_secs(2)
+                + deliver::SEND_ASK_TIMEOUT
+        }
+        R::TaskNews | R::TaskList | R::TaskCancel { .. } | R::TaskDone { .. } => call,
         // 最多问 `REMOTE_CALL_ATTEMPTS` 次，每次 `CALL_TIMEOUT`；封信、拆信
         // 只在本机做，留一点余量。看板那边等 30 秒（`Client::call_within`），
         // 必须比这个长。

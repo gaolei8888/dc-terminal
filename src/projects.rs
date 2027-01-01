@@ -106,6 +106,12 @@ impl Store {
             .or_else(|| self.last_profile.clone())
     }
 
+    /// 只认这个项目自己的记录，不拿全局的凑：派活时「没用过」要落到默认的
+    /// agent 上，不是落到用户在别的项目里刚用过的那个。
+    pub fn own_profile_for(&self, dir: &Path) -> Option<String> {
+        self.project_profiles.get(&key_of(dir)).cloned()
+    }
+
     /// 记一笔「这个项目上次用的 agent」。同时刷新全局兜底值——一个刚被
     /// `p` 摆上看板、从没开过会话的新项目，`n` 该给的是「你最近在用的那个」，
     /// 而不是空。

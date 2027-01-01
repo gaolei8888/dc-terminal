@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::git::FileStat;
 use crate::profile::ProfileStatus;
 use crate::pty::ScreenSpan;
+use crate::mesh::task::choose::{Need, Offer, Why};
 use crate::sys::load::MachineLoad;
 use crate::session::{ScrollBy, ScrollState, SessionInfo, SessionState};
 
@@ -166,6 +167,8 @@ use crate::session::{ScrollBy, ScrollState, SessionInfo, SessionState};
 /// 32 = 派活：多了 `Request::TaskSend` / `TaskList` / `TaskCancel` / `TaskDone`、
 /// `Response::TaskSent` / `Task` / `Tasks`，`MeshProblem` 多了 `NoSuchTask` /
 /// `TaskNotYours` / `TaskNotStarted` / `TaskClosed` / `TooManyTasks` / `EmptyText`。
+/// 自动挑电脑：`TaskNew` / `TaskNews` / `TaskProbe`、`Response::TaskNews` /
+/// `TaskOffer`、`PeerLoad.age_s`。
 pub const PROTOCOL_VERSION: u32 = 32;
 
 /// 对面那个守护进程能不能用。
@@ -601,6 +604,21 @@ pub enum Request {
         timeout_s: u64,
         from_session: Option<u32>,
     },
+    /// 说一句要做什么，dct 挑一台电脑、新开一个会话去做。
+    TaskNew {
+        text: String,
+        /// 项目名（文件夹最后一段）。
+        project: String,
+        need: Need,
+        timeout_s: u64,
+        from_session: Option<u32>,
+    },
+    /// 看板底栏要说的话；拿走就不再给。
+    TaskNews,
+    /// 派活的电脑问这一台「这个项目你现在能接吗」，经 `RemoteCall` 来。
+    TaskProbe {
+        project: String,
+    },
     /// 这台电脑派出去的、收到的活。
     TaskList,
     /// 只有派活的那个会话、或者会话外的终端能取消。
@@ -836,6 +854,25 @@ impl std::fmt::Debug for Request {
                 .field("timeout_s", timeout_s)
                 .field("from_session", from_session)
                 .finish(),
+            Request::TaskNew {
+                text,
+                project,
+                need,
+                timeout_s,
+                from_session,
+            } => f
+                .debug_struct("TaskNew")
+                .field("text_chars", &text.chars().count())
+                .field("project", project)
+                .field("need", need)
+                .field("timeout_s", timeout_s)
+                .field("from_session", from_session)
+                .finish(),
+            Request::TaskNews => write!(f, "TaskNews"),
+            Request::TaskProbe { project } => f
+                .debug_struct("TaskProbe")
+                .field("project", project)
+                .finish(),
             Request::TaskList => write!(f, "TaskList"),
             Request::TaskCancel { id, from_session } => f
                 .debug_struct("TaskCancel")
@@ -987,6 +1024,8 @@ pub enum Response {
     MeshSent(SendOutcome),
     /// 对 [`Request::TaskSend`] 的回答：活已经记下了，`reach` 说对方收到没有。
     TaskSent { task: TaskView, reach: TaskReach },
+    TaskNews(Vec<String>),
+    TaskOffer(Offer),
     /// 对 [`Request::TaskCancel`] / [`Request::TaskDone`] 的回答。
     Task(TaskView),
     /// 对 [`Request::TaskList`] 的回答。`damaged` = 任务记录坏了、被挪到了
@@ -1075,6 +1114,17 @@ pub enum TaskState {
     Done,
     Failed(TaskFail),
     Cancelled,
+    /// 还没有合适的电脑，排着队。
+    Waiting,
+}
+
+/// 做活的会话此刻的样子。「停下了」不是「完成」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskNow {
+    Working,
+    NeedsYou,
+    /// 提醒过了还是闲着，没有交。
+    Quiet,
 }
 
 impl TaskState {
@@ -1100,6 +1150,10 @@ pub enum TaskFail {
     Expired,
     /// 那台电脑已经不在组里。
     PeerRemoved,
+    /// 没有一台电脑合适，原因在 `TaskView::why`。
+    NoComputer,
+    /// 会话没开起来。
+    NotOpened,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1111,6 +1165,8 @@ pub enum TaskRefusal {
     Full,
     NotSaved,
     BadText,
+    /// 不能在那台上新开会话。
+    Cannot(Why),
 }
 
 /// 派活那一刻对方电脑收到没有。没收到的，活已经记下，后台会接着送。
@@ -1137,6 +1193,25 @@ pub struct TaskView {
     /// unix 秒。
     pub created_at: u64,
     pub overdue: bool,
+    #[serde(default)]
+    pub now: Option<TaskNow>,
+    /// 做活的那台电脑联系不上。
+    #[serde(default)]
+    pub lost: bool,
+    /// dct 自己挑电脑的才有。
+    #[serde(default)]
+    pub auto: Option<Box<TaskPlace>>,
+}
+
+/// 自动派的活：哪个项目、挑中了谁、没挑中的为什么。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskPlace {
+    pub project: String,
+    /// 挑中的电脑；还在排队是空的。
+    pub computer: Option<String>,
+    pub free_percent: Option<u8>,
+    pub why: Vec<(String, Why)>,
 }
 
 /// 正文和结果只报长度，理由同 `MeshSend`。
@@ -1177,7 +1252,7 @@ pub enum SendOutcome {
 }
 
 /// 多电脑眼下的样子。**不带任何钥匙或令牌**——只有公开的名字、端点、数字。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeshView {
     /// 有没有中转令牌（`dct login` 过）。
     pub logged_in: bool,
@@ -1196,7 +1271,7 @@ pub struct MeshView {
     pub invite_note: Option<InviteNote>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberView {
     pub name: String,
     pub endpoint: String,
@@ -1547,6 +1622,8 @@ pub enum MeshProblem {
     TaskNotStarted,
     /// 已经有结果或者取消了。
     TaskClosed,
+    /// 派出来的会话不能再派。
+    FromTaskSession,
     /// 任务记录读不了（更新的 dct 写的，或者磁盘出错），先不动它。
     TasksLocked(String),
     /// 这个会话派出去还没结束的活太多了。
@@ -1991,6 +2068,15 @@ mod tests {
                 timeout_s: 60,
                 from_session: Some(1),
             },
+            Request::TaskNew {
+                text: "t".into(),
+                project: "p".into(),
+                need: Need::default(),
+                timeout_s: 60,
+                from_session: Some(1),
+            },
+            Request::TaskNews,
+            Request::TaskProbe { project: "p".into() },
             Request::TaskList,
             Request::TaskCancel {
                 id: "a1b2c3".into(),
@@ -2027,7 +2113,7 @@ mod tests {
             (PROTOCOL_VERSION, shape.as_str()),
             (
                 32,
-                r#"["Hello","List",{"Create":{"dir":"d","profile":"p","remember":true}},{"Input":{"id":1,"text":"t"}},{"Submit":{"id":1,"text":"t"}},{"Screen":{"id":1}},{"Screens":{"ids":[1]}},{"Resize":{"id":1,"rows":2,"cols":3}},{"Stop":{"id":1}},{"Kill":{"id":1}},"Prune",{"Undo":{"id":1}},{"Diff":{"id":1}},{"Profiles":{"lang":"Zh"}},"Projects",{"SetSecret":{"profile":"p","value":"v"}},{"DeleteSecret":{"profile":"p"}},{"LastProfile":{"dir":"d"}},{"PinProject":{"dir":"d"}},{"UnpinProject":{"dir":"d"}},{"VerifySecret":{"profile":"p","value":"v"}},{"PairStart":{"profile":"p","opt_in_llm":true}},{"PairPoll":{"profile":"p","opt_in_llm":true}},{"PairCancel":{"profile":"p"}},{"Explanation":{"id":1}},{"Scroll":{"id":1,"by":{"Rows":3}}},{"Mouse":{"id":1,"event":{"col":10,"row":20,"kind":{"Press":0},"shift":false,"alt":false,"ctrl":false}}},"PhoneStatus",{"PhoneSetToken":{"token":"t"}},"PhoneUnpair","PhoneDisable",{"Key":{"id":1,"name":"Up"}},{"WebStrings":{"lang":"zh-CN"}},"WebStatus","WebEnable","WebDisable",{"LiveStart":{"ids":[1],"names":["n"]}},{"LiveRestage":{"ids":[1],"names":["n"]}},"LiveStop","LiveStatus",{"LivePublish":{"title":"t"}},"LiveUnpublish","LivePublishGrant","MeshStatus","MeshLogin",{"MeshJoin":{"code":"482913","name":"n"}},"MeshInvite","MeshInviteCancel",{"MeshRemove":{"name":"n"}},{"MeshRename":{"name":"n","new_name":"m"}},"MeshPeers",{"MeshSend":{"to":"pc/s","text":"t","from_session":1}},{"TaskSend":{"to":"pc/s","text":"t","timeout_s":60,"from_session":1}},"TaskList",{"TaskCancel":{"id":"a1b2c3","from_session":null}},{"TaskDone":{"id":"a1b2c3","text":"t","failed":false,"from_session":1}},{"Drain":{"wait_s":1,"nudge_wait_s":2,"initiator":3,"now":true,"exe":"/x/dct"}},{"DrainStatus":{"renew":true}},"DrainCancel","Instance",{"RemoteCall":{"peer":"p","req":"List"}},{"RemoteControl":{"set":true}},{"Quota":{"lang":"Zh"}}]"#
+                r#"["Hello","List",{"Create":{"dir":"d","profile":"p","remember":true}},{"Input":{"id":1,"text":"t"}},{"Submit":{"id":1,"text":"t"}},{"Screen":{"id":1}},{"Screens":{"ids":[1]}},{"Resize":{"id":1,"rows":2,"cols":3}},{"Stop":{"id":1}},{"Kill":{"id":1}},"Prune",{"Undo":{"id":1}},{"Diff":{"id":1}},{"Profiles":{"lang":"Zh"}},"Projects",{"SetSecret":{"profile":"p","value":"v"}},{"DeleteSecret":{"profile":"p"}},{"LastProfile":{"dir":"d"}},{"PinProject":{"dir":"d"}},{"UnpinProject":{"dir":"d"}},{"VerifySecret":{"profile":"p","value":"v"}},{"PairStart":{"profile":"p","opt_in_llm":true}},{"PairPoll":{"profile":"p","opt_in_llm":true}},{"PairCancel":{"profile":"p"}},{"Explanation":{"id":1}},{"Scroll":{"id":1,"by":{"Rows":3}}},{"Mouse":{"id":1,"event":{"col":10,"row":20,"kind":{"Press":0},"shift":false,"alt":false,"ctrl":false}}},"PhoneStatus",{"PhoneSetToken":{"token":"t"}},"PhoneUnpair","PhoneDisable",{"Key":{"id":1,"name":"Up"}},{"WebStrings":{"lang":"zh-CN"}},"WebStatus","WebEnable","WebDisable",{"LiveStart":{"ids":[1],"names":["n"]}},{"LiveRestage":{"ids":[1],"names":["n"]}},"LiveStop","LiveStatus",{"LivePublish":{"title":"t"}},"LiveUnpublish","LivePublishGrant","MeshStatus","MeshLogin",{"MeshJoin":{"code":"482913","name":"n"}},"MeshInvite","MeshInviteCancel",{"MeshRemove":{"name":"n"}},{"MeshRename":{"name":"n","new_name":"m"}},"MeshPeers",{"MeshSend":{"to":"pc/s","text":"t","from_session":1}},{"TaskSend":{"to":"pc/s","text":"t","timeout_s":60,"from_session":1}},{"TaskNew":{"text":"t","project":"p","need":{"on":null,"gpu":false,"os":null,"agent":null},"timeout_s":60,"from_session":1}},"TaskNews",{"TaskProbe":{"project":"p"}},"TaskList",{"TaskCancel":{"id":"a1b2c3","from_session":null}},{"TaskDone":{"id":"a1b2c3","text":"t","failed":false,"from_session":1}},{"Drain":{"wait_s":1,"nudge_wait_s":2,"initiator":3,"now":true,"exe":"/x/dct"}},{"DrainStatus":{"renew":true}},"DrainCancel","Instance",{"RemoteCall":{"peer":"p","req":"List"}},{"RemoteControl":{"set":true}},{"Quota":{"lang":"Zh"}}]"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
         );
@@ -2514,8 +2600,11 @@ mod tests {
             result: None,
             created_at: 5,
             overdue: false,
+            now: None,
+            lost: false,
+            auto: None,
         };
-        let v = r#"{"id":"a1b2c3","sent":true,"peer":"A/#1","session":2,"state":{"Failed":{"Refused":"Full"}},"body":"b","result":null,"created_at":5,"overdue":false}"#;
+        let v = r#"{"id":"a1b2c3","sent":true,"peer":"A/#1","session":2,"state":{"Failed":{"Refused":"Full"}},"body":"b","result":null,"created_at":5,"overdue":false,"now":null,"lost":false,"auto":null}"#;
         let got = [
             Response::TaskSent {
                 task: view.clone(),
@@ -2624,6 +2713,9 @@ mod tests {
     #[test]
     fn task_requests_and_views_do_not_print_their_text() {
         let view = TaskView {
+            now: None,
+            lost: false,
+            auto: None,
             id: "a1b2c3".into(),
             sent: true,
             peer: "A/#1".into(),

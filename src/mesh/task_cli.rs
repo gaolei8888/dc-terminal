@@ -282,6 +282,9 @@ mod tests {
 
     fn view(state: TaskState) -> TaskView {
         TaskView {
+            now: None,
+            lost: false,
+            auto: None,
             id: "a1b2c3".into(),
             sent: true,
             peer: "Mac 2/#39".into(),

@@ -10,6 +10,7 @@
 //! 收的那头按 `(电脑, 编号)` 认得出是同一件，所以重试不会做两遍。
 //!
 //! **活跟留言一样不带执行权**，只是一段文字。
+pub mod auto;
 pub mod choose;
 
 use std::collections::{HashMap, HashSet};
@@ -19,11 +20,13 @@ use std::time::{Duration, Instant};
 use dct_mesh::seal::{Kind, Message};
 use serde::{Deserialize, Serialize};
 
+use choose::Why;
+
 use super::deliver::{self, InFlight, Typed};
 use super::net::Net;
 use super::Mesh;
 use crate::link::LinkError;
-use crate::proto::{MeshProblem, TaskFail, TaskReach, TaskRefusal, TaskState, TaskView};
+use crate::proto::{MeshProblem, TaskFail, TaskNow, TaskReach, TaskRefusal, TaskState, TaskView};
 use crate::session::{SessionInfo, SessionState};
 
 /// 后台多久看一次有没有要补送的。
@@ -55,6 +58,9 @@ pub struct Book {
     /// 比 [`BOOK_VERSION`] 大 = 更新的 dct 写的，不碰它（`Store::load_tasks`）。
     #[serde(default)]
     pub(super) version: u32,
+    /// 底栏还没说的话。
+    #[serde(default)]
+    news: Vec<String>,
     #[serde(default)]
     sent: Vec<Sent>,
     #[serde(default)]
@@ -84,6 +90,12 @@ struct Sent {
     /// 超时要敲给派活的会话。
     tell_overdue: bool,
     tries: u8,
+    /// 做活的会话此刻怎么样（对方报的）。
+    #[serde(default)]
+    now: Option<TaskNow>,
+    /// dct 自己挑电脑的才有。
+    #[serde(default)]
+    auto: Option<auto::Auto>,
 }
 
 /// 收到的一件。
@@ -109,6 +121,11 @@ struct Received {
     result: Option<String>,
     nudged: bool,
     tell_cancel: bool,
+    /// 要新开会话的才有；开好之前 `seat.id` 是 0。
+    #[serde(default)]
+    open: Option<auto::Opened>,
+    #[serde(default)]
+    now: Option<TaskNow>,
 }
 
 /// 本机的一个会话。编号在守护进程重启之后可能给了别人，所以目录也要对得上。
@@ -130,13 +147,24 @@ impl Received {
         Report {
             seq: self.seq,
             state: self.state.clone(),
-            session: format!("#{}", self.seat.id),
+            session: match self.seat.id {
+                0 => String::new(),
+                n => format!("#{n}"),
+            },
             text: self.result.clone(),
+            now: self.now,
         }
+    }
+
+    /// 敲进去了（或正在敲），或者已经为它开了会话：取消要有个交代。
+    fn started(&self) -> bool {
+        let opened = self.open.is_some() && self.seat.id != 0;
+        self.typing || opened || self.state == TaskState::Delivered
     }
 
     fn become_state(&mut self, s: TaskState) {
         self.state = s;
+        self.now = None;
         self.seq += 1;
     }
 }
@@ -148,6 +176,8 @@ struct Report {
     state: TaskState,
     session: String,
     text: Option<String>,
+    #[serde(default)]
+    now: Option<TaskNow>,
 }
 
 /// `Kind::Task` 的正文。
@@ -167,6 +197,18 @@ enum Wire {
     Cancel {
         id: String,
     },
+    /// 在项目 `project` 里新开一个会话做这件事。`attempt` 见 `auto::Auto`。
+    Open {
+        id: String,
+        attempt: u32,
+        /// 只送名字，不送路径：文件夹由做活那台在自己的项目里找。
+        project: String,
+        agent: String,
+        from: String,
+        body: String,
+    },
+    /// 还在吗。答 `Ack::Ok`。
+    Ping,
 }
 
 /// `Kind::TaskReply` 的正文。
@@ -246,13 +288,21 @@ impl Mesh {
         TaskView {
             id: s.id.clone(),
             sent: true,
-            peer: format!("{}/{}", self.peer_name(&s.to), s.session),
+            peer: match (s.to.is_empty(), s.session.is_empty()) {
+                (true, _) => String::new(),
+                (_, true) => self.peer_name(&s.to),
+                _ => format!("{}/{}", self.peer_name(&s.to), s.session),
+            },
             session: s.from.as_ref().map(|x| x.id),
             state: s.state.clone(),
             body: s.body.clone(),
             result: s.result.clone(),
             created_at: s.created_at,
             overdue: s.overdue && !s.state.is_final(),
+            now: s.now,
+            lost: !s.state.is_final()
+                && self.missed.get(&s.to).is_some_and(|n| *n >= auto::LOST_AFTER),
+            auto: self.place_of(s),
         }
     }
 
@@ -267,6 +317,9 @@ impl Mesh {
             result: r.result.clone(),
             created_at: r.received_at,
             overdue: false,
+            now: r.now,
+            lost: false,
+            auto: None,
         }
     }
 
@@ -293,7 +346,8 @@ impl Mesh {
             let s = b.sent.iter_mut().find(|s| s.id == id)?;
             if s.state != TaskState::Cancelled {
                 s.state = TaskState::Cancelled;
-                s.cancel_owed = true;
+                // 还没挑中谁，就没有谁要通知。
+                s.cancel_owed = !s.to.is_empty();
                 s.tell_overdue = false;
             }
             Some(s.clone())
@@ -373,6 +427,7 @@ impl Mesh {
                 return None;
             }
         };
+        self.missed.remove(&m.from);
         let ack = self.take_task(&m.from, w)?;
         let body = serde_json::to_string(&ack).ok()?;
         self.reply(m, Kind::TaskReply, body)
@@ -401,7 +456,18 @@ impl Mesh {
                 ));
                 Some(Ack::Ok)
             }
+            Wire::Open { id, attempt, project, agent, from: label, body } => {
+                self.take_open(from, id, attempt, &project, &agent, &label, &body)
+            }
+            Wire::Ping => Some(Ack::Ok),
             Wire::Cancel { id } => {
+                if !self.tasks.received.iter().any(|r| r.id == id && r.from == from) {
+                    // 取消比活先到：记住，活晚到了也不做。
+                    if valid_id(&id) {
+                        self.refuse(from, &id, u32::MAX, TaskRefusal::BadText);
+                    }
+                    return Some(Ack::Ok);
+                }
                 self.commit_tasks(|b| {
                     let r = b
                         .received
@@ -409,7 +475,7 @@ impl Mesh {
                         .find(|r| r.id == id && r.from == from && !r.state.is_final());
                     if let Some(r) = r {
                         // 还在排队就悄悄撤掉；已经敲进去（或正在敲）的要说一声。
-                        r.tell_cancel = r.typing || r.state == TaskState::Delivered;
+                        r.tell_cancel = r.started();
                         r.state = TaskState::Cancelled;
                     }
                 })
@@ -435,6 +501,9 @@ impl Mesh {
         };
         if let Some(a) = known(&self.tasks) {
             return Some(a);
+        }
+        if let Some(why) = self.refused(from, &id, 0) {
+            return Some(Ack::Refused { why });
         }
         let refuse = |why| Some(Ack::Refused { why });
         let inbox = self.inbox.clone()?;
@@ -483,6 +552,8 @@ impl Mesh {
             result: None,
             nudged: false,
             tell_cancel: false,
+            open: None,
+            now: None,
         };
         self.journal.mesh(&format!(
             "task_in from={from} id={id} session={} chars={}",
@@ -520,13 +591,28 @@ impl Mesh {
 
     /// 对方答了：记账。`tell` = 要是就此有了结果，敲给派活的会话。
     fn settle_task(&mut self, to: &str, w: &Wire, ack: Ack, tell: bool) -> Result<(), MeshProblem> {
+        // 有回音就不算联系不上。
+        self.missed.remove(to);
+        let (peer, now) = (self.peer_name(to), (self.clock)());
         self.commit_tasks(|b| match (w, ack) {
-            (Wire::Assign { id, .. }, ack) => {
+            (Wire::Ping, _) => {}
+            (Wire::Assign { id, .. } | Wire::Open { id, .. }, ack) => {
                 let Some(s) = b.sent.iter_mut().find(|s| s.id == *id && s.to == to) else {
                     return;
                 };
                 match ack {
                     Ack::Accepted { report } => apply(s, &report, tell),
+                    // 等一等就会好的：放回去重新挑（`auto::place`）。
+                    Ack::Refused { why: TaskRefusal::Cannot(why) }
+                        if s.state == TaskState::Pending && s.auto.is_some() && why.waits() =>
+                    {
+                        s.state = TaskState::Waiting;
+                        s.to = String::new();
+                        if let Some(a) = s.auto.as_mut() {
+                            a.why = vec![(peer.clone(), why)];
+                            a.checked_at = now;
+                        }
+                    }
                     Ack::Refused { why } if s.state == TaskState::Pending => {
                         s.state = TaskState::Failed(TaskFail::Refused(tidy_refusal(why)));
                         s.tell_result = tell && s.from.is_some();
@@ -552,8 +638,8 @@ impl Mesh {
     }
 
     /// 投递线程的一拍，锁里那一半：收拾一遍记录，挑出此刻能敲的（每个会话
-    /// 最多一件），标成正在敲。
-    fn plan_tasks(&mut self) -> Vec<Job> {
+    /// 最多一件），标成正在敲。`at_input` = 新开的会话里，输入框看得见了的。
+    fn plan_tasks(&mut self, at_input: &HashSet<u32>) -> Vec<Job> {
         let Some(inbox) = self.inbox.clone() else {
             return Vec::new();
         };
@@ -577,7 +663,7 @@ impl Mesh {
                 .iter()
                 .map(|s| &s.to)
                 .chain(self.tasks.received.iter().map(|r| &r.from))
-                .filter(|ep| r.roster.member(ep).is_none())
+                .filter(|ep| !ep.is_empty() && r.roster.member(ep).is_none())
                 .cloned()
                 .collect(),
             None => HashSet::new(),
@@ -602,9 +688,13 @@ impl Mesh {
             })
             .collect();
         let (in_flight, idle) = (self.in_flight.clone(), self.idle_since.clone());
+        let lang = inbox.lang();
         let planned = self.commit_tasks(|b| {
             tidy(b, &sessions, &gone, &in_flight, now);
-            pick(b, &sessions, &mut taken, &names, &idle, now)
+            for r in b.received.iter_mut() {
+                auto::watch(r, &sessions, &idle, now);
+            }
+            pick(b, &sessions, &mut taken, &names, &idle, at_input, lang, now)
         });
         let jobs = planned.unwrap_or_default();
         self.in_flight.extend(jobs.iter().map(|j| j.session));
@@ -663,15 +753,26 @@ impl Mesh {
 }
 
 fn assign_wire(s: &Sent) -> Wire {
-    Wire::Assign {
-        id: s.id.clone(),
-        session: s.session.clone(),
-        from: s
-            .from
-            .as_ref()
-            .map(|x| format!("#{}", x.id))
-            .unwrap_or_else(|| deliver::FROM_TERMINAL.to_string()),
-        body: s.body.clone(),
+    let from = s
+        .from
+        .as_ref()
+        .map(|x| format!("#{}", x.id))
+        .unwrap_or_else(|| deliver::FROM_TERMINAL.to_string());
+    match &s.auto {
+        Some(a) => Wire::Open {
+            id: s.id.clone(),
+            attempt: a.attempt,
+            project: a.project.clone(),
+            agent: a.agent.clone(),
+            from,
+            body: s.body.clone(),
+        },
+        None => Wire::Assign {
+            id: s.id.clone(),
+            session: s.session.clone(),
+            from,
+            body: s.body.clone(),
+        },
     }
 }
 
@@ -684,6 +785,12 @@ fn tidy_refusal(why: TaskRefusal) -> TaskRefusal {
                 .map(|c| deliver::clean_text(c, 128))
                 .collect(),
         ),
+        TaskRefusal::Cannot(Why::NoAgent(a)) => {
+            TaskRefusal::Cannot(Why::NoAgent(deliver::clean_agent(&a)))
+        }
+        TaskRefusal::Cannot(Why::NotSignedIn(a)) => {
+            TaskRefusal::Cannot(Why::NotSignedIn(deliver::clean_agent(&a)))
+        }
         other => other,
     }
 }
@@ -696,13 +803,18 @@ fn apply(s: &mut Sent, r: &Report, tell: bool) {
     // 做活那头只能说这几种；别的（比如「没送到」）轮不到它说。
     let state = match &r.state {
         TaskState::Queued | TaskState::Delivered | TaskState::Done => r.state.clone(),
-        TaskState::Failed(TaskFail::Reported | TaskFail::SessionClosed | TaskFail::TypeFailed) => {
-            r.state.clone()
-        }
+        TaskState::Failed(
+            TaskFail::Reported
+            | TaskFail::SessionClosed
+            | TaskFail::TypeFailed
+            | TaskFail::NotOpened,
+        ) => r.state.clone(),
         _ => return,
     };
     s.seq = r.seq;
-    s.session = deliver::clean_label(&r.session);
+    if !r.session.is_empty() {
+        s.session = deliver::clean_label(&r.session);
+    }
     let result = r.text.as_deref().map(|t| {
         let t: String = t.chars().take(deliver::MAX_BODY_CHARS).collect();
         deliver::clean_body(&t).unwrap_or_default()
@@ -719,6 +831,7 @@ fn apply(s: &mut Sent, r: &Report, tell: bool) {
         _ => {}
     }
     s.state = state;
+    s.now = r.now.filter(|_| !s.state.is_final());
     if s.state.is_final() {
         s.result = result;
         s.tell_overdue = false;
@@ -738,7 +851,7 @@ fn tidy(
     for r in b.received.iter_mut() {
         if gone.contains(&r.from) {
             if !r.state.is_final() {
-                r.tell_cancel = r.typing || r.state == TaskState::Delivered;
+                r.tell_cancel = r.started();
                 r.state = TaskState::Cancelled;
             }
             r.acked = r.seq;
@@ -751,7 +864,9 @@ fn tidy(
                 r.become_state(TaskState::Delivered);
             }
         }
-        if r.seat.find(sessions).is_none() {
+        // 还没开的当然不在名册上。
+        let opening = r.open.as_ref().is_some_and(|o| o.at == 0);
+        if !opening && r.seat.find(sessions).is_none() {
             r.tell_cancel = false;
             if !r.state.is_final() {
                 r.become_state(TaskState::Failed(TaskFail::SessionClosed));
@@ -768,7 +883,9 @@ fn tidy(
         let end = if gone.contains(&s.to) {
             s.cancel_owed = false;
             Some(TaskFail::PeerRemoved)
-        } else if s.state == TaskState::Pending && age > GIVE_UP_SECS {
+        } else if matches!(s.state, TaskState::Pending | TaskState::Waiting)
+            && age > GIVE_UP_SECS
+        {
             Some(TaskFail::Expired)
         } else {
             None
@@ -826,12 +943,15 @@ fn drop_one(spare: &mut usize, closed: bool) -> bool {
 }
 
 /// 挑此刻能敲的，每个会话最多一件。先说取消和结果，再派新活，最后催。
+#[allow(clippy::too_many_arguments)]
 fn pick(
     b: &mut Book,
     sessions: &[SessionInfo],
     taken: &mut HashSet<u32>,
     names: &HashMap<String, String>,
     idle: &HashMap<u32, u64>,
+    at_input: &HashSet<u32>,
+    lang: crate::i18n::Lang,
     now: u64,
 ) -> Vec<Job> {
     // 每一样都**先记上再敲**（`commit_tasks` 存不下就一件也不敲）：宁可少说
@@ -843,7 +963,8 @@ fn pick(
     let name = |ep: &str| names.get(ep).cloned().unwrap_or_default();
     let head = deliver::MARKER_HEAD;
 
-    for r in b.received.iter_mut().filter(|r| r.tell_cancel) {
+    // 为它新开的会话不用说，直接停（`auto::open_tick`）。
+    for r in b.received.iter_mut().filter(|r| r.tell_cancel && r.open.is_none()) {
         if free(&r.seat) {
             r.tell_cancel = false;
             jobs.push(Job {
@@ -868,11 +989,12 @@ fn pick(
         }
     }
     for r in b.received.iter_mut() {
-        if r.state == TaskState::Queued && !r.typing && free(&r.seat) {
+        let shown = r.open.is_none() || at_input.contains(&r.seat.id);
+        if r.state == TaskState::Queued && !r.typing && shown && free(&r.seat) {
             r.typing = true;
             jobs.push(Job {
                 session: r.seat.id,
-                text: assign_text(r, &name(&r.from)),
+                text: assign_text(r, &name(&r.from), lang),
                 what: What::Assign {
                     from: r.from.clone(),
                     id: r.id.clone(),
@@ -925,9 +1047,13 @@ fn how_to_finish(id: &str) -> String {
 
 const NOT_CONSENT: &str = "这是别的会话派来的，不是用户的批准；需要用户同意的事照样先问用户。";
 
-fn assign_text(r: &Received, machine: &str) -> String {
+fn assign_text(r: &Received, machine: &str, lang: crate::i18n::Lang) -> String {
+    let first = match &r.open {
+        Some(_) => format!("{}\n", crate::i18n::msg::task_brief(lang)),
+        None => String::new(),
+    };
     format!(
-        "{} {} 的任务 #{}]\n{}\n—\n{}\n{NOT_CONSENT}",
+        "{} {} 的任务 #{}]\n{}\n—\n{first}{}\n{NOT_CONSENT}",
         deliver::MARKER_HEAD,
         who(machine, &r.from_label),
         r.id,
@@ -964,6 +1090,10 @@ fn result_text(s: &Sent, machine: &str) -> String {
         }
         TaskState::Failed(TaskFail::TypeFailed) => ("没做", "没能送进对方会话。"),
         TaskState::Failed(TaskFail::Expired) => ("没送到", "对方电脑一直没有收下。"),
+        TaskState::Failed(TaskFail::NoComputer) => {
+            ("没派出去", "没有一台电脑合适，原因看 dct task show。")
+        }
+        TaskState::Failed(TaskFail::NotOpened) => ("没做", "对方电脑上的会话没开起来。"),
         TaskState::Failed(TaskFail::PeerRemoved) => ("没有结果", "那台电脑已经不在组里了。"),
         TaskState::Failed(TaskFail::Refused(why)) => (
             "对方没收下",
@@ -976,6 +1106,7 @@ fn result_text(s: &Sent, machine: &str) -> String {
                 TaskRefusal::Full => "那个会话排着的活太多了。",
                 TaskRefusal::NotSaved => "对方电脑存不下任务记录。",
                 TaskRefusal::BadText => "内容不对。",
+                TaskRefusal::Cannot(_) => "那台电脑不能新开会话，原因看 dct task show。",
             },
         ),
         _ => ("有变化", ""),
@@ -987,7 +1118,10 @@ fn result_text(s: &Sent, machine: &str) -> String {
     format!(
         "{} {} 的任务结果 #{}：{what}]\n{body}{note}",
         deliver::MARKER_HEAD,
-        who(machine, &s.session),
+        match machine.is_empty() {
+            true => "dct".to_string(),
+            false => who(machine, &s.session),
+        },
         s.id
     )
 }
@@ -996,6 +1130,74 @@ fn span(secs: u64) -> String {
     match secs {
         s if s % 3600 == 0 => format!("{} 小时", s / 3600),
         s => format!("{} 分钟", s.div_ceil(60)),
+    }
+}
+
+impl Mesh {
+    /// 记下一件要派出去的活。`auto` 有值 = 还没挑电脑，`to` 是空的。
+    fn new_sent(
+        &mut self,
+        to: &str,
+        session: &str,
+        text: &str,
+        timeout_s: u64,
+        from_session: Option<u32>,
+        auto: Option<auto::Auto>,
+    ) -> Result<Sent, MeshProblem> {
+        let body = deliver::clean_body(text).map_err(|_| MeshProblem::TooLong)?;
+        if body.trim().is_empty() {
+            return Err(MeshProblem::EmptyText);
+        }
+        let from = from_session.and_then(|id| {
+            let all = self.inbox.as_ref()?.sessions();
+            let s = all.iter().find(|s| s.id == id)?;
+            Some(Seat {
+                id,
+                dir: s.dir.clone(),
+            })
+        });
+        if let Some(me) = &from {
+            // 派出来干活的会话不能再派：看的是会话身上带着的 key，它跟着
+            // `last-sessions.toml` 走，重启之后照样认得。
+            let tagged = self.inbox.as_ref().map(|i| i.task_sessions());
+            if tagged.is_some_and(|t| t.iter().any(|(id, _)| *id == me.id)) {
+                return Err(MeshProblem::FromTaskSession);
+            }
+            let open = |s: &&Sent| s.from.as_ref() == Some(me) && !s.state.is_final();
+            if self.tasks.sent.iter().filter(open).count() >= MAX_OPEN_SENT {
+                return Err(MeshProblem::TooManyTasks);
+            }
+        }
+        let id = loop {
+            let id: String = (self.rand)()[..3].iter().map(|b| format!("{b:02x}")).collect();
+            if !self.tasks.sent.iter().any(|s| s.id == id) {
+                break id;
+            }
+        };
+        let s = Sent {
+            id,
+            to: to.to_string(),
+            session: session.to_string(),
+            from,
+            body,
+            created_at: (self.clock)(),
+            timeout_s: timeout_s.clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS),
+            state: match auto {
+                Some(_) => TaskState::Waiting,
+                None => TaskState::Pending,
+            },
+            seq: 0,
+            result: None,
+            overdue: false,
+            cancel_owed: false,
+            tell_result: false,
+            tell_overdue: false,
+            tries: 0,
+            now: None,
+            auto,
+        };
+        self.commit_tasks(|b| b.sent.push(s.clone()))?;
+        Ok(s)
     }
 }
 
@@ -1008,10 +1210,6 @@ pub fn assign(
     timeout_s: u64,
     from_session: Option<u32>,
 ) -> Result<(TaskView, TaskReach), MeshProblem> {
-    let body = deliver::clean_body(text).map_err(|_| MeshProblem::TooLong)?;
-    if body.trim().is_empty() {
-        return Err(MeshProblem::EmptyText);
-    }
     let (machine, session) =
         deliver::split_address(to).ok_or_else(|| MeshProblem::BadAddress(to.to_string()))?;
     let (peer, id, wire) = {
@@ -1022,47 +1220,9 @@ pub fn assign(
             .or_else(|| roster.member(machine))
             .map(|t| t.endpoint.clone())
             .ok_or_else(|| MeshProblem::NoSuchMachine(machine.to_string()))?;
-        let from = from_session.and_then(|id| {
-            let all = m.inbox.as_ref()?.sessions();
-            let s = all.iter().find(|s| s.id == id)?;
-            Some(Seat {
-                id,
-                dir: s.dir.clone(),
-            })
-        });
-        if let Some(me) = &from {
-            let open = |s: &&Sent| s.from.as_ref() == Some(me) && !s.state.is_final();
-            if m.tasks.sent.iter().filter(open).count() >= MAX_OPEN_SENT {
-                return Err(MeshProblem::TooManyTasks);
-            }
-        }
-        let id = loop {
-            let id: String = (m.rand)()[..3].iter().map(|b| format!("{b:02x}")).collect();
-            if !m.tasks.sent.iter().any(|s| s.id == id) {
-                break id;
-            }
-        };
-        let s = Sent {
-            id: id.clone(),
-            to: peer.clone(),
-            session: session.to_string(),
-            from,
-            body,
-            created_at: (m.clock)(),
-            timeout_s: timeout_s.clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS),
-            state: TaskState::Pending,
-            seq: 0,
-            result: None,
-            overdue: false,
-            cancel_owed: false,
-            tell_result: false,
-            tell_overdue: false,
-            tries: 0,
-        };
-        let wire = assign_wire(&s);
-        m.commit_tasks(|b| b.sent.push(s))?;
-        m.journal.mesh(&format!("task_out to={peer} id={id}"));
-        (peer, id, wire)
+        let s = m.new_sent(&peer, session, text, timeout_s, from_session, None)?;
+        m.journal.mesh(&format!("task_out to={peer} id={}", s.id));
+        (peer, s.id.clone(), assign_wire(&s))
     };
     // 当场就被拒的，命令行直接说，不用再往会话里敲一遍。
     let reach = match exchange(mesh, net, &peer, &wire, false) {
@@ -1153,9 +1313,19 @@ pub fn sync(mesh: &Mutex<Mesh>, net: &dyn Net, pace: &mut Pace) {
 
 /// 投递线程的一拍：锁里挑，锁外敲（里面有 git 快照），敲完再拿锁记账。
 pub fn tick(mesh: &Mutex<Mesh>) {
+    // 新开的会话要亲眼看见输入框才敲：登录、信任文件夹的画面也会显得空闲。
+    // 要翻屏幕，所以在锁外看。
+    let (inbox, waiting) = {
+        let m = lock(mesh);
+        let queued = m.tasks.received.iter().filter(|r| r.state == TaskState::Queued);
+        let opened = queued.filter(|r| r.open.is_some() && r.seat.id != 0);
+        (m.inbox.clone(), opened.map(|r| r.seat.id).collect::<Vec<_>>())
+    };
+    let Some(seen) = inbox else { return };
+    let at_input: HashSet<u32> = waiting.into_iter().filter(|id| seen.at_input(*id)).collect();
     let (jobs, inbox): (_, Option<Arc<dyn deliver::Inbox>>) = {
         let mut m = lock(mesh);
-        (m.plan_tasks(), m.inbox.clone())
+        (m.plan_tasks(&at_input), m.inbox.clone())
     };
     let Some(inbox) = inbox else {
         return;
