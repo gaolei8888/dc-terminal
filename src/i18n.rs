@@ -1559,6 +1559,11 @@ pub mod msg {
                 en: "not available: this provider has no public way to ask".to_string(),
                 zh: "查不到：这一家没有公开的查询办法".to_string(),
             ),
+            P::NotOnWindows => t!(
+                lang,
+                en: "not available on Windows yet".to_string(),
+                zh: "Windows 上还不支持".to_string(),
+            ),
             P::NoKey => t!(
                 lang,
                 en: "no key yet (press c on the board to add one)".to_string(),

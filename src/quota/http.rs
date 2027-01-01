@@ -19,8 +19,12 @@ pub struct Reading {
     pub balances: Vec<Balance>,
 }
 
+/// 没问到：连不上、超时、读到一半断了。**不带原因**，原因里会有网址。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoAnswer;
+
 /// 发一次请求：(网址, 密钥) → (状态码, 正文)。测试塞假的。
-pub type Send<'a> = &'a dyn Fn(&str, &str) -> Result<(u16, String), ()>;
+pub type Send<'a> = &'a dyn Fn(&str, &str) -> Result<(u16, String), NoAnswer>;
 
 fn agent(https_only: bool) -> ureq::Agent {
     crate::sys::tls::agent_builder()
@@ -32,21 +36,21 @@ fn agent(https_only: bool) -> ureq::Agent {
 }
 
 /// 真的那个。
-pub fn send(url: &str, key: &str) -> Result<(u16, String), ()> {
+pub fn send(url: &str, key: &str) -> Result<(u16, String), NoAnswer> {
     send_with(&agent(true), url, key)
 }
 
-fn send_with(agent: &ureq::Agent, url: &str, key: &str) -> Result<(u16, String), ()> {
+fn send_with(agent: &ureq::Agent, url: &str, key: &str) -> Result<(u16, String), NoAnswer> {
     let r = agent
         .get(url)
         .set("accept", "application/json")
         .set("authorization", &format!("Bearer {key}"))
         .call();
     match r {
-        Ok(r) => Ok((r.status(), r.into_string().map_err(|_| ())?)),
+        Ok(r) => Ok((r.status(), r.into_string().map_err(|_| NoAnswer)?)),
         // ureq 把 4xx/5xx 也当 Err；正文不要。
         Err(ureq::Error::Status(code, _)) => Ok((code, String::new())),
-        Err(_) => Err(()),
+        Err(_) => Err(NoAnswer),
     }
 }
 
@@ -85,7 +89,7 @@ pub fn fetch(
     now: u64,
     send: Send,
 ) -> Result<Reading, QuotaProblem> {
-    let (status, body) = send(url, key).map_err(|()| QuotaProblem::Unreachable)?;
+    let (status, body) = send(url, key).map_err(|NoAnswer| QuotaProblem::Unreachable)?;
     match status {
         200..=299 => {}
         401 => return Err(QuotaProblem::KeyRefused),
@@ -252,7 +256,7 @@ mod tests {
 
     #[test]
     fn plain_http_is_refused_by_the_real_sender() {
-        assert_eq!(send("http://127.0.0.1:9/x", "k"), Err(()));
+        assert_eq!(send("http://127.0.0.1:9/x", "k"), Err(NoAnswer));
     }
 
     /// 真发一次（本机回环）：带的是 Bearer，遇到跳转停在 302，不跟过去。

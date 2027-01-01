@@ -84,6 +84,8 @@ impl Balance {
 pub enum QuotaProblem {
     /// 这一家没有公开的查法。
     NotOffered,
+    /// 这种读法在 Windows 上还没做。
+    NotOnWindows,
     /// 还没配密钥。
     NoKey,
     /// 密钥不被接受（401）。换了密钥才会再查。

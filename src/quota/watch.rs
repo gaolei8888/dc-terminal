@@ -328,6 +328,9 @@ impl Center {
                     QuotaSpec::Bad(why) => Some(QuotaProblem::BadRule(why.clone())),
                     QuotaSpec::Rule(QuotaRule::Unavailable) => Some(QuotaProblem::NotOffered),
                     QuotaSpec::Rule(QuotaRule::Http { .. }) if !has_key => Some(QuotaProblem::NoKey),
+                    QuotaSpec::Rule(QuotaRule::Statusline { .. }) if cfg!(windows) => {
+                        Some(QuotaProblem::NotOnWindows)
+                    }
                     _ => held.problem.or(empty.then_some(QuotaProblem::NotYet)),
                 };
                 // 规则没了、写坏了，就别再拿旧数字说话。
@@ -423,7 +426,7 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("Claude", NotYet),
+                ("Claude", if cfg!(windows) { NotOnWindows } else { NotYet }),
                 ("Codex", NotYet),
                 ("DC", NoKey),
                 ("Kimi", NoKey),
@@ -499,8 +502,8 @@ mod tests {
     /// 记下问了谁、带的哪把钥匙；回答由 `reply` 定。
     fn asked<'a>(
         log: &'a RefCell<Vec<String>>,
-        reply: Result<(u16, &'static str), ()>,
-    ) -> impl Fn(&str, &str) -> Result<(u16, String), ()> + 'a {
+        reply: Result<(u16, &'static str), http::NoAnswer>,
+    ) -> impl Fn(&str, &str) -> Result<(u16, String), http::NoAnswer> + 'a {
         move |_, k| {
             log.borrow_mut().push(k.to_string());
             reply.map(|(c, b)| (c, b.to_string()))
@@ -524,12 +527,12 @@ mod tests {
         assert_eq!(times(0, 1800, Ok((200, KIMI))), 3);
         assert_eq!(b.item("kimi").balances[0].micros, 36_200_000);
         // 断网：1800 问一次，然后等 20 分钟、40 分钟。
-        assert_eq!(times(1800, 1800 + 3600, Err(())), 2);
+        assert_eq!(times(1800, 1800 + 3600, Err(http::NoAnswer)), 2);
         let i = b.item("kimi");
         assert_eq!(i.problem, Some(QuotaProblem::Unreachable));
         assert_eq!(i.balances[0].micros, 36_200_000, "旧数字留着，自己会变灰");
         // 一直断着，最多等两小时。
-        assert!((11..=14).contains(&times(5400, 5400 + 24 * 3600, Err(()))));
+        assert!((11..=14).contains(&times(5400, 5400 + 24 * 3600, Err(http::NoAnswer))));
     }
 
     #[test]

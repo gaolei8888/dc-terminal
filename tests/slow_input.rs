@@ -68,6 +68,7 @@ fn fake_agent() -> Profile {
         conversation_file: Default::default(),
         conversation_file_key: Default::default(),
         note_args: Default::default(),
+        quota: None,
         pairable: false,
         backend_only: false,
     }

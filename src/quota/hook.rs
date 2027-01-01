@@ -10,13 +10,18 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::{merge, percent, Window};
+#[cfg(unix)]
+use super::merge;
+#[cfg(any(unix, test))]
+use super::percent;
+use super::Window;
 
 /// 跑用户那条命令时带上。看见它就说明绕回自己了，立刻收手。
 #[cfg(unix)]
 const GUARD: &str = "DCT_QUOTA_HOOK";
 
 /// claude 的窗口叫什么、多长。
+#[cfg(any(unix, test))]
 const WINDOWS: [(&str, u32); 2] = [("five_hour", 300), ("seven_day", 7 * 24 * 60)];
 
 /// 这一家的读数存哪儿。名字要当文件名用，不像样的不接。
@@ -172,6 +177,7 @@ fn local_root(_project: &Path, _user_home: Option<&Path>) -> Option<PathBuf> {
 /// 好几个会话各交各的，闲着的那个刷新底栏时交的是它上次回答时的老数字，而
 /// JSON 里没有直说「这是什么时候的」。`prompt_cache` 能推出来：缓存到期时间减去
 /// 缓存寿命，就是上次回答的时刻。推不出来就当「刚交过来」，由 `merge` 去把关。
+#[cfg(any(unix, test))]
 fn reading(v: &Value, now: u64) -> (Vec<Window>, bool) {
     let answered = v.get("prompt_cache").and_then(|c| {
         let ttl = match c.get("ttl")?.as_str()? {
