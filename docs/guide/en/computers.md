@@ -54,6 +54,53 @@ dct send Mac/#3 "run the Windows tests"
 - The relay defaults to `https://dataclue.cn/dct-relay`; override with
   `[mesh] relay = "…"` in `~/.dct/config.toml`.
 
+### Let dct pick the computer
+
+```
+dct task "change the login errors to Chinese, then run the tests" -p my-app
+dct tasks                       # every task: where it is, how far it got
+dct task show a1b2c3            # the full text and the result
+dct task stop a1b2c3            # stop it, and the session opened for it
+```
+
+dct picks one computer in the group, opens a **new** session there and gives it the task.
+
+- **The project** is the name of its folder. Without `-p` it is the project you are in.
+- **Who can be picked**: a computer that can be reached, allows "Allow my other computers to control
+  this one" (the computer you type on does not need it), has the project, has the agent installed
+  and signed in, has nobody working in that project, and has at least 15% memory free.
+- **Who is picked**: the one with the fewest working sessions, then the most free memory, then the
+  lowest load, then this computer. The same situation always gives the same answer.
+- **Narrow it down**: `--on <computer>`, `--gpu`, `--os macos|linux|windows`, `--agent <name>`.
+  Without `--agent`, it is the agent last used in that project there, otherwise claude. Only claude
+  and codex can be picked so far.
+- **Everybody busy**: the task waits and dct looks again every minute. If waiting would not help,
+  it fails at once and says why for each computer.
+- **You are told once each** when it goes out, is done, fails, needs your answer, stops without
+  reporting, or its computer cannot be reached: on the board, and on Telegram if you set it up. If a
+  session ran `dct task`, the result is also typed into it.
+- **Needs your answer** can be a question, a sign-in or "trust this folder" screen, or an error:
+  open that session. About 10 idle minutes without a report is "stopped without reporting", never "done".
+- **Never done twice**: a task that went out is not given to another computer, even when the first
+  one cannot be reached, because it may still be working on it.
+- The session is told not to push, merge or publish unless your text says so, and it cannot send
+  out tasks itself. It stays open afterwards so that you can read its work.
+
+### Give a task to a session you choose
+
+`dct task <computer>/<session> "<what to do>"` hands work to a session that is already open and
+follows it until there is a result.
+
+- It starts when that session is free. The session hands it in with `dct done <id> "<result>"`, or
+  `dct done <id> --failed "<why>"`, and the result is typed into the session that asked.
+- If the other computer is offline, the task is kept and sent when it is back, for up to 7 days
+  (this computer has to be on too).
+- A session idle for 5 minutes without handing in is reminded once. Past `--timeout` (2 hours by
+  default) the asking session is told.
+- "Done" is what the other session reported; dct does not check it.
+
+Both computers need a version after 0.2.26.
+
 ### Remote control
 
 Switched computers? Carry on with the work on the old one: the code and the agents
@@ -87,7 +134,8 @@ stay there, and you drive them from this computer's board as if they were local.
 
 **Not yet:**
 
-- the other computer offline → not sent (you are told); nothing is held for later;
+- the other computer offline → a message is not sent (you are told) and not held for later; tasks are;
+- dct does not split a big task, or fetch a project onto a computer that does not have it;
 - only agent sessions receive, not plain terminal sessions;
 - a live invite code is lost when the daemon restarts, and so are queued messages
   if it stops any other way than `dct restart` (a crash, the computer restarting);

@@ -191,6 +191,8 @@ pub struct App {
     pub drain: Option<crate::drain::Progress>,
     /// 上次问 `DrainStatus` 的时刻，压到一秒一次。
     pub drain_last_fetch: Option<std::time::Instant>,
+    /// 上次取派活消息的时刻，见 `poll_task_news`。
+    pub task_news_last_fetch: Option<std::time::Instant>,
     /// 看板上「我的电脑」那一块：多电脑现状、加入确认、留言计数。后台线程
     /// 每 5 秒问一次，见 `computers::poll`。
     pub(crate) mesh: super::computers::MeshPanel,
@@ -344,6 +346,7 @@ impl App {
             live_last_fetch: None,
             drain: None,
             drain_last_fetch: None,
+            task_news_last_fetch: None,
             mesh: Default::default(),
             quota: Default::default(),
             last_public_title: String::new(),

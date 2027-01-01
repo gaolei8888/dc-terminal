@@ -66,9 +66,9 @@ pub(crate) fn poll(app: &mut App, now: Instant) {
 }
 
 /// 有没说过的提醒就在底栏说一句。人在会话里时先不说、也不算说过：那条底栏是
-/// 给 agent 那一屏用的，等他回到看板再说。
+/// 给 agent 那一屏用的，等他回到看板再说。底栏上还有话也等：盖掉的可能是只说一次的。
 fn announce(app: &mut App, now: u64, local: ToLocal) {
-    if matches!(app.view, View::Attached(_)) {
+    if matches!(app.view, View::Attached(_)) || !app.message.text.is_empty() {
         return;
     }
     let told = app.quota.told;
@@ -341,6 +341,11 @@ mod tests {
         announce(&mut app, NOW, &cn);
         assert_eq!(app.message.text, "");
         app.view = board;
+        // 底栏上还有别的话：不盖掉它。
+        app.message = "任务 #a1b2c3 完成".into();
+        announce(&mut app, NOW, &cn);
+        assert_eq!(app.message.text, "任务 #a1b2c3 完成");
+        app.message = "".into();
         announce(&mut app, NOW, &cn);
         assert_eq!(app.message.text, "A 的额度（用量）已经用了 82%，21:40重置");
         app.message = "".into();

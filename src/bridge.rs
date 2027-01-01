@@ -367,6 +367,8 @@ pub struct Bridge {
     /// 这里，是接线的事**——这个字段和 `enqueue`/`queued` 这两个方法
     /// 只负责「进来一条、满了丢最旧的」这条规则本身，不管调用方是谁。
     outbound: Mutex<VecDeque<Event>>,
+    /// 派活的消息：现成的一句话，不属于本机哪个会话，所以不进映射表。
+    plain: Mutex<VecDeque<String>>,
     /// 推送消息 id -> 那条推送来自哪个会话（`RouteInput::map`）。**只有
     /// 只关涉一个会话的推送才会进这张表**——`route()` 的规则 1 只认识
     /// `u32`（单个会话）。一次合并了好几件事的推送走的是下面
@@ -452,6 +454,7 @@ impl Bridge {
             stop: AtomicBool::new(false),
             persist_owner,
             outbound: Mutex::new(VecDeque::new()),
+            plain: Mutex::new(VecDeque::new()),
             outbound_map: Mutex::new(VecDeque::new()),
             ambiguous_pushes: Mutex::new(VecDeque::new()),
             used: Mutex::new(None),
@@ -1145,6 +1148,7 @@ impl Bridge {
             if self.stop.load(Ordering::Relaxed) {
                 return;
             }
+            self.send_plain();
             let events = self.drain_outbound();
             if events.is_empty() {
                 continue;
@@ -1195,6 +1199,17 @@ impl Bridge {
             // 发送失败：吞掉，不重试。同 `journal.rs` 的规矩——手机通道
             // 这条线程自己没发出去，不该连累任何会话；下一轮醒来时，
             // 真正要紧的新事件早就把这条盖过去了。
+        }
+    }
+
+    /// 把 `plain` 里的话发出去。没有主人、发送失败都不留着重发，理由同上。
+    fn send_plain(&self) {
+        let texts: Vec<String> = recover(self.plain.lock()).drain(..).collect();
+        let Some(to) = *recover(self.owner.lock()) else {
+            return;
+        };
+        for t in texts {
+            let _ = self.ch.send(to, &t);
         }
     }
 
@@ -1635,6 +1650,15 @@ impl BridgeHandle {
     /// 让轮询线程在下一次能检查到的地方退出。见 `Bridge::stop` 的文档。
     pub fn stop(&self) {
         self.bridge.stop();
+    }
+
+    /// 发一句现成的话给主人。
+    pub fn say(&self, text: &str) {
+        let mut q = recover(self.bridge.plain.lock());
+        if q.len() >= QUEUE_CAP {
+            q.pop_front();
+        }
+        q.push_back(text.to_string());
     }
 
     /// `PhoneUnpair` 的落地点：忘掉主人，重新打开配对，线程继续跑，
@@ -2299,6 +2323,21 @@ mod tests {
     }
 
     // ---- get_me / 轮询主循环：mock channel，不碰网络 ----
+
+    /// 派活的消息：发给主人，只发一次；没有主人就丢掉，不攒着。
+    #[test]
+    fn a_plain_line_goes_to_the_owner_once() {
+        let (b, spy) = Bridge::for_test_with_writer();
+        let h = handle_around(b);
+        h.say("任务 #a1b2c3 完成");
+        h.bridge.send_plain();
+        h.bridge.send_plain();
+        assert_eq!(*spy.replies.lock().unwrap(), ["任务 #a1b2c3 完成"]);
+        *h.bridge.owner.lock().unwrap() = None;
+        h.say("x");
+        h.bridge.send_plain();
+        assert!(h.bridge.plain.lock().unwrap().is_empty());
+    }
 
     /// 可编程的 mock：`get_me` 给定的一个结果，`poll`/`drain` 各自是一串
     /// 排好队的结果，用完就返回空批次/0（不是错误）——这是两条**独立**

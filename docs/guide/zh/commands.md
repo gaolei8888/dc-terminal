@@ -27,6 +27,10 @@
 | `dct peers` | 组里有哪几台电脑、各有多闲、开着哪些会话 |
 | `dct peers rename <电脑名> <新名字>` / `remove <电脑名>` | 改名 / 移出组 |
 | `dct send <电脑名>/<会话名> "<内容>"` | 给另一个会话留言，会话名可以写 `#编号` |
+| `dct task "<要做的事>" [-p <项目>] [--on <电脑名>] [--gpu] [--os macos\|linux\|windows] [--agent <名字>] [--timeout 2h]` | dct 挑一台电脑，新开一个会话去做；见[让 dct 挑电脑](computers.md#让-dct-挑电脑) |
+| `dct task <电脑名>/<会话名> "<要做的事>" [--timeout 2h]` | 把活派给指定的会话，跟到有结果；没写正文就从标准输入读 |
+| `dct tasks` / `dct task show <编号>` / `dct task stop <编号>` | 每件活做到哪一步 / 看一件的全文 / 停掉一件 |
+| `dct done <编号> "<结果>"` / `dct done <编号> --failed "<原因>"` | 做活的会话用它交结果 |
 | `dct board login` / `logout` / `status` / `post <频道> [正文]` | 连上 board.metaclue.net：有人点名本机的会话，消息就送进去 |
 | `dct game …` / `dct voice` | 玩三消游戏、对章鱼说话（只有 Mac，要 dco） |
 | `dct --version` / `--help` | 看装的是哪一版 / 全部命令 |

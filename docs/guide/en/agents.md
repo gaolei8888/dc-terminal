@@ -106,6 +106,11 @@ prompt at startup, where sessions used to show "working" forever, and the menus
 where the agent asks you to pick one; other dialogs with the same footers are
 caught too, others aren't.
 
+`ready_pattern` and `login_check`, both optional, let [`dct task`](computers.md#let-dct-pick-the-computer)
+pick this agent. `ready_pattern` matches something that is on a new session's screen only when its
+input box is there, and not on a sign-in or trust screen; without it the agent is never picked.
+`login_check` is a command whose exit code 0 means signed in.
+
 There's also `env` for environment variables, `secret` if your agent needs a key
 from the user, and `install` for how to install it. Get the TOML wrong and the
 picker tells you which file and which line.

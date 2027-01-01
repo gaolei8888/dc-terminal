@@ -2,8 +2,11 @@
 use std::io::{IsTerminal, Read, Write};
 
 use super::cli::{say_error, Call};
+use super::deliver::split_address;
+use super::task::auto::project_of;
+use super::task::choose::Need;
 use crate::i18n::{msg, Lang};
-use crate::proto::{ErrorCode, Request, Response, TaskState, TaskView};
+use crate::proto::{ErrorCode, Request, Response, TaskFail, TaskState, TaskView};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 2 * 3600;
 /// 从管道最多读这么多：正文上限 8000 字，多读只是为了让守护进程说「太长」。
@@ -75,6 +78,7 @@ pub(super) fn task(
     args: &[String],
     from_session: Option<u32>,
     piped: &dyn Fn() -> String,
+    here: &str,
     now: u64,
 ) -> i32 {
     let usage = |err: &mut dyn Write| {
@@ -96,7 +100,7 @@ pub(super) fn task(
             Some(r) => unexpected(r, err, lang),
             None => 1,
         },
-        ["cancel", id] => {
+        ["stop" | "cancel", id] => {
             let id = id.to_string();
             match ask(call, Request::TaskCancel { id, from_session }, err, lang) {
                 Some(Response::Task(t)) => {
@@ -107,8 +111,8 @@ pub(super) fn task(
                 None => 1,
             }
         }
-        // 地址里一定有 `/`；`list`、`cancel` 少了参数之类的都落到用法上。
-        [to, ..] if to.contains('/') => {
+        // 第一个词里有 `/`、后面还有正文：指名派给一个会话。
+        [to, ..] if is_address(args, call) => {
             let Some((timeout_s, mut text)) = split_timeout(&args[1..]) else {
                 return usage(err);
             };
@@ -139,8 +143,86 @@ pub(super) fn task(
                 None => 1,
             }
         }
-        _ => usage(err),
+        // 少了编号的，别当成要做的事派出去。
+        ["list" | "show" | "stop" | "cancel", ..] | [] => usage(err),
+        _ => {
+            let Some(req) = parse_new(args, here, from_session) else {
+                return usage(err);
+            };
+            match ask(call, req, err, lang) {
+                Some(Response::TaskSent { task, .. }) => {
+                    if let TaskState::Failed(why) = &task.state {
+                        let (why, whys) = (msg::task_fail(lang, why), msg::task_whys(lang, &task));
+                        let _ = writeln!(err, "#{}  {why}{whys}", task.id);
+                        return 1;
+                    }
+                    let _ = writeln!(out, "{}", msg::task_placed(lang, &task));
+                    0
+                }
+                Some(r) => unexpected(r, err, lang),
+                None => 1,
+            }
+        }
     }
+}
+
+/// 第一个词是不是「电脑/会话」。要做的事里也常有 `/`（`把 src/main.rs 修好`），
+/// 所以后面没跟着正文的时候，看 `/` 前面是不是组里一台电脑的名字。
+fn is_address(args: &[String], call: Call) -> bool {
+    let Some((first, rest)) = args.split_first() else {
+        return false;
+    };
+    let flag = |w: &String| matches!(w.as_str(), "-p" | "--on" | "--gpu" | "--os" | "--agent");
+    if rest.iter().any(flag) {
+        return false;
+    }
+    let Some((machine, _)) = split_address(first) else {
+        return false;
+    };
+    if split_timeout(rest).is_none_or(|(_, text)| !text.trim().is_empty()) {
+        return true;
+    }
+    match call(Request::MeshStatus) {
+        Ok(Response::Mesh(v)) => {
+            v.members.iter().any(|m| m.name == machine || m.endpoint == machine)
+        }
+        _ => false,
+    }
+}
+
+/// `dct task "要做的事" [-p …] [--on …] …`。`None` = 用法不对。
+fn parse_new(args: &[String], here: &str, from_session: Option<u32>) -> Option<Request> {
+    let (mut project, mut need) = (here.to_string(), Need::default());
+    let (mut words, mut timeout_s) = (Vec::new(), DEFAULT_TIMEOUT_SECS);
+    let mut it = args.iter().map(String::as_str);
+    while let Some(a) = it.next() {
+        match a {
+            "-p" => project = project_of(it.next()?).to_string(),
+            "--on" => need.on = Some(it.next()?.to_string()),
+            "--gpu" => need.gpu = true,
+            "--os" => {
+                let os = it.next().filter(|o| ["macos", "linux", "windows"].contains(o))?;
+                need.os = Some(os.to_string());
+            }
+            "--agent" => need.agent = Some(it.next()?.to_string()),
+            "--timeout" => timeout_s = parse_span(it.next()?)?,
+            _ if a.starts_with("--timeout=") => timeout_s = parse_span(&a["--timeout=".len()..])?,
+            _ if a.starts_with('-') => return None,
+            _ => words.push(a),
+        }
+    }
+    let text = words.join(" ");
+    if text.trim().is_empty() || project.is_empty() {
+        return None;
+    }
+    Some(Request::TaskNew { text, project, need, timeout_s, from_session })
+}
+
+/// 没写 `-p` 时的项目：从当前文件夹往上找到有 `.git` 的那一层，没有就是当前文件夹。
+pub(super) fn here() -> String {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(&cwd);
+    project_of(&root.to_string_lossy()).to_string()
 }
 
 pub(super) fn done(
@@ -196,12 +278,21 @@ fn line(lang: Lang, t: &TaskView, now: u64) -> String {
         .take(40)
         .collect();
     let here = t.session.map(|n| format!("  [{n}]")).unwrap_or_default();
+    let peer = match &t.auto {
+        Some(a) if t.peer.is_empty() => a.project.clone(),
+        Some(a) => format!("{} → {}", a.project, t.peer),
+        None => t.peer.clone(),
+    };
+    let whys = match t.state {
+        TaskState::Waiting | TaskState::Failed(TaskFail::NoComputer) => msg::task_whys(lang, t),
+        _ => String::new(),
+    };
     format!(
-        "#{}  {}{here}  {}  {}\n    {first}",
+        "#{}  {peer}{here}  {}{}  {}\n    {first}{whys}",
         t.id,
-        t.peer,
         msg::task_state(lang, &t.state, t.overdue),
-        msg::task_ago(lang, now.saturating_sub(t.created_at)),
+        msg::task_now(lang, t),
+        msg::ago(lang, now.saturating_sub(t.created_at)),
     )
 }
 
@@ -253,11 +344,13 @@ fn show(
         };
         let _ = writeln!(
             out,
-            "{title}\n#{}  {}  {}  {}\n\n{}",
+            "{title}\n#{}  {}  {}{}  {}{}\n\n{}",
             t.id,
             t.peer,
             msg::task_state(lang, &t.state, t.overdue),
-            msg::task_ago(lang, now.saturating_sub(t.created_at)),
+            msg::task_now(lang, t),
+            msg::ago(lang, now.saturating_sub(t.created_at)),
+            msg::task_whys(lang, t),
             t.body
         );
         if let Some(r) = &t.result {
@@ -278,7 +371,8 @@ fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::{MeshProblem, TaskFail, TaskReach, TaskRefusal};
+    use crate::mesh::task::choose::Why;
+    use crate::proto::{MeshProblem, TaskFail, TaskNow, TaskPlace, TaskReach, TaskRefusal};
 
     fn view(state: TaskState) -> TaskView {
         TaskView {
@@ -302,6 +396,16 @@ mod tests {
         let (mut out, mut err, mut seen) = (vec![], vec![], String::new());
         let mut answer = Some(r);
         let mut call = |req: Request| {
+            if matches!(req, Request::MeshStatus) {
+                // 组里有一台叫 A 的。
+                return Ok(Response::Mesh(crate::proto::MeshView {
+                    members: vec![crate::proto::MemberView {
+                        name: "A".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }));
+            }
             seen = serde_json::to_string(&req).unwrap();
             Ok(answer.take().expect("只该问一次"))
         };
@@ -309,7 +413,7 @@ mod tests {
         let p = || piped.to_string();
         let (o, e) = (&mut out, &mut err);
         let code = match cmd {
-            "task" => task(&mut call, o, e, Lang::Zh, &args, Some(1), &p, 8200),
+            "task" => task(&mut call, o, e, Lang::Zh, &args, Some(1), &p, "proj", 8200),
             _ => done(&mut call, o, e, Lang::Zh, &args, Some(1), &p),
         };
         let s = |b: Vec<u8>| String::from_utf8(b).unwrap();
@@ -366,13 +470,55 @@ mod tests {
         );
     }
 
+    /// 不写给谁 = 让 dct 挑。要做的事里有 `/` 不算写了给谁。
+    #[test]
+    fn a_task_without_an_address_lets_dct_choose() {
+        let waiting = || {
+            let mut v = view(TaskState::Waiting);
+            v.peer = String::new();
+            v.auto = Some(Box::new(TaskPlace {
+                project: "proj".into(),
+                why: vec![("B".into(), Why::ProjectBusy)],
+                ..Default::default()
+            }));
+            Response::TaskSent { task: v, reach: TaskReach::Yes }
+        };
+        let (c, out, _, seen) = run("task", &["把src/main.rs修好"], "", waiting());
+        assert!(seen.contains("TaskNew") && seen.contains(r#""project":"proj""#), "{seen}");
+        assert!(c == 0 && out.contains("在排队") && out.contains("B：这个项目里有会话"), "{out}");
+
+        let args = [
+            "A/b 都看一遍", "-p", "/w/dc-terminal/", "--on", "gb10", "--gpu", "--os", "linux",
+            "--agent", "codex", "--timeout", "30m",
+        ];
+        let (_, _, _, seen) = run("task", &args, "", waiting());
+        let want = r#"{"TaskNew":{"text":"A/b 都看一遍","project":"dc-terminal","need":{"on":"gb10","gpu":true,"os":"linux","agent":"codex"},"timeout_s":1800,"from_session":1}}"#;
+        assert_eq!(seen, want);
+
+        let no = || {
+            let Response::TaskSent { mut task, reach } = waiting() else { unreachable!() };
+            task.state = TaskState::Failed(TaskFail::NoComputer);
+            Response::TaskSent { task, reach }
+        };
+        let (c, out, err, _) = run("task", &["x"], "", no());
+        assert!(c == 1 && out.is_empty() && err.contains("B：这个项目里有会话"), "{err}");
+
+        let mut v = view(TaskState::Delivered);
+        v.now = Some(TaskNow::NeedsYou);
+        let all = Response::Tasks { tasks: vec![v], damaged: None };
+        let (_, out, _, _) = run("task", &["list"], "", all);
+        assert!(out.contains("已送达，要你回答"), "{out}");
+    }
+
     #[test]
     fn bad_arguments_print_usage_and_ask_nothing() {
         for a in [
             &[][..],
             &["show"],
             &["cancel"],
-            &["whatever"],
+            &["list", "x"],
+            &["看代码", "--os", "dos"],
+            &["看代码", "--what"],
             &["A/b"],
             &["A/b", "x", "--timeout"],
             &["A/b", "x", "--timeout", "2小时"],

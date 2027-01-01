@@ -68,7 +68,7 @@ pub fn render(v: &QuotaView, lang: Lang, now: u64, local: ToLocal) -> String {
 fn lines(i: &QuotaItem, lang: Lang, now: u64, local: ToLocal) -> Vec<String> {
     let names: Vec<String> = i.windows.iter().map(|w| msg::quota_window(lang, w.minutes)).collect();
     let wide = names.iter().map(|n| display_width(n)).max().unwrap_or(0);
-    let age = |at: u64| msg::quota_age(lang, now.saturating_sub(at));
+    let age = |at: u64| msg::ago(lang, now.saturating_sub(at));
     let mut out: Vec<String> = i
         .windows
         .iter()

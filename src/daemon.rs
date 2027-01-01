@@ -379,6 +379,7 @@ pub(crate) fn run_with_hooks(
     {
         let mc = mesh_ctl.clone();
         let note_mgr = mgr.clone();
+        let news_bridge = bridge.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(crate::mesh::deliver::TICK);
             // 登录、退出、改名都在这一拍里跟上。
@@ -388,6 +389,10 @@ pub(crate) fn run_with_hooks(
                 crate::mesh::deliver::tick_catching(&m);
                 crate::mesh::task::auto::open_tick_catching(&m);
                 crate::mesh::task::tick_catching(&m);
+                let news = recover(m.lock()).task_news();
+                if let Some(b) = recover(news_bridge.lock()).as_ref() {
+                    news.iter().for_each(|t| b.say(t));
+                }
                 // 有人用邀请码进了组：新名单发给组里其余的电脑（`invite::flush_outbox`）。
                 crate::mesh::invite::flush_outbox(&m, n.as_ref());
             }

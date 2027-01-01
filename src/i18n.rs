@@ -1534,7 +1534,7 @@ pub mod msg {
     }
 
     /// 这个数是多久以前的。
-    pub fn quota_age(lang: Lang, secs: u64) -> String {
+    pub fn ago(lang: Lang, secs: u64) -> String {
         match secs {
             0..=59 => t!(lang, en: "just now".to_string(), zh: "刚刚".to_string()),
             60..=3599 => {
@@ -3003,8 +3003,8 @@ pub mod msg {
     pub fn task_usage(lang: Lang) -> String {
         t!(
             lang,
-            en: "Usage: dct task <computer>/<session or #number> \"<what to do>\" [--timeout 2h] | dct task list | dct task show <id> | dct task cancel <id>".to_string(),
-            zh: "用法：dct task <电脑名>/<会话名或 #编号> \"<要做的事>\" [--timeout 2h] | dct task list | dct task show <编号> | dct task cancel <编号>".to_string(),
+            en: "Usage: dct task \"<what to do>\" [-p project] [--on computer] [--gpu] [--os macos|linux|windows] [--agent claude|codex] [--timeout 2h] | dct task <computer>/<session or #number> \"<what to do>\" [--timeout 2h] | dct tasks | dct task show <id> | dct task stop <id>".to_string(),
+            zh: "用法：dct task \"<要做的事>\" [-p 项目] [--on 电脑名] [--gpu] [--os macos|linux|windows] [--agent claude|codex] [--timeout 2h] | dct task <电脑名>/<会话名或 #编号> \"<要做的事>\" [--timeout 2h] | dct tasks | dct task show <编号> | dct task stop <编号>".to_string(),
         )
     }
 
@@ -3099,8 +3099,8 @@ pub mod msg {
             Offline => t!(lang, en: "not reachable right now".into(), zh: "现在联系不上".into()),
             SwitchOff => t!(
                 lang,
-                en: "\"let my other computers operate this one\" is off there".into(),
-                zh: "那台没打开「允许我的其他电脑操作这台」".into(),
+                en: "\"Allow my other computers to control this one\" is off there".into(),
+                zh: "那台没打开「允许我的其他电脑远程操作」".into(),
             ),
             NeedsUpdate => t!(lang, en: "its dct needs an update".into(), zh: "那台的 dct 要升级".into()),
             NoProject => t!(lang, en: "does not have this project".into(), zh: "没有这个项目".into()),
@@ -3125,7 +3125,11 @@ pub mod msg {
     /// 没挑中的电脑各是为什么，一台一行。
     pub fn task_whys(lang: Lang, t: &crate::proto::TaskView) -> String {
         let why = t.auto.iter().flat_map(|a| &a.why);
-        why.map(|(n, w)| format!("\n    {}：{}", crate::mesh::deliver::clean_name(n), task_why(lang, w))).collect()
+        why.map(|(n, w)| {
+            let (n, w) = (crate::mesh::deliver::clean_name(n), task_why(lang, w));
+            t!(lang, en: format!("\n    {n}: {w}"), zh: format!("\n    {n}：{w}"))
+        })
+        .collect()
     }
 
     /// 自动派的活有了新情况时说的那一句：底栏和手机都用它。
@@ -3149,7 +3153,10 @@ pub mod msg {
                     crate::proto::TaskState::Failed(f) => task_fail(lang, f),
                     _ => String::new(),
                 };
-                let tail = if result.is_empty() { task_whys(lang, t) } else { format!("：{result}") };
+                let tail = match result {
+                    "" => task_whys(lang, t),
+                    r => t!(lang, en: format!(": {r}"), zh: format!("：{r}")),
+                };
                 t!(lang, en: format!("Task #{id} {why}{tail}"), zh: format!("任务 #{id} {why}{tail}"))
             }
             NeedsYou => t!(
@@ -3226,7 +3233,7 @@ pub mod msg {
     pub fn mesh_load_age(lang: Lang, age_s: u32) -> String {
         let ago = match u64::from(age_s) {
             s @ 0..=59 => remote_screen_age(lang, s),
-            s => quota_age(lang, s),
+            s => ago(lang, s),
         };
         t!(lang, en: format!(" ({ago})"), zh: format!("（{ago}的）"))
     }
@@ -3249,15 +3256,6 @@ pub mod msg {
 
     pub fn task_result_title(lang: Lang) -> String {
         t!(lang, en: "Result:".to_string(), zh: "结果：".to_string())
-    }
-
-    pub fn task_ago(lang: Lang, secs: u64) -> String {
-        let (d, h, m) = (secs / 86400, secs / 3600, secs / 60);
-        match (d, h, m) {
-            (1.., _, _) => t!(lang, en: format!("{d}d ago"), zh: format!("{d} 天前")),
-            (_, 1.., _) => t!(lang, en: format!("{h}h ago"), zh: format!("{h} 小时前")),
-            _ => t!(lang, en: format!("{m}m ago"), zh: format!("{m} 分钟前")),
-        }
     }
 
     pub fn task_damaged(lang: Lang, path: &str) -> String {

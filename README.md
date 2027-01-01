@@ -93,6 +93,8 @@ dct invite                      # first computer: get a 6-digit invite code
 dct join 482913                 # new computer: join with that code
 dct peers                       # who is in the group and what each has open
 dct send Mac/#3 "run the tests" # message session 3 on the computer called Mac
+dct task "fix the login page" -p my-app  # let dct pick a computer and do it there
+dct tasks                       # where each task is and how far it got
 ```
 
 First press `c` in dct on each computer and pair it with the same DC account.
@@ -101,10 +103,12 @@ To drive one computer from another, turn it on **at the computer being controlle
 pick "Allow my other computers to control this one". It is off by default, and no other computer
 can turn it on for it.
 
-dct does not hand out work by itself yet: you decide which computer does what.
+`dct task` picks a computer that has the project and is free, opens a new session there, and tells
+you when it is done or needs you. [How it chooses](docs/guide/en/computers.md#let-dct-pick-the-computer)
 
 ## What's new
 
+- `dct task "<what to do>" -p <project>`: dct picks a computer, opens a session and follows the work.
 - `dct peers` shows how busy each computer is: cores, free memory, load and GPU. Both computers
   need a version after 0.2.26.
 - **Your quotas in one line**: the top of the board shows how much of Claude, Codex and others you

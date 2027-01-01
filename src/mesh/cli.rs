@@ -133,13 +133,16 @@ fn dispatch(
                 .and_then(|v| v.trim().parse().ok());
             send(call, out, err, lang, rest, from)
         }
-        "task" | "done" => {
+        "task" | "tasks" | "done" => {
             let from = std::env::var(crate::session::SESSION_ID_ENV)
                 .ok()
                 .and_then(|v| v.trim().parse().ok());
             let piped = || super::task_cli::read_piped(std::io::stdin());
-            if cmd == "task" {
-                super::task_cli::task(call, out, err, lang, rest, from, &piped, unix_now())
+            if cmd == "tasks" {
+                let list = ["list".to_string()];
+                super::task_cli::task(call, out, err, lang, &list, from, &piped, &super::task_cli::here(), unix_now())
+            } else if cmd == "task" {
+                super::task_cli::task(call, out, err, lang, rest, from, &piped, &super::task_cli::here(), unix_now())
             } else {
                 super::task_cli::done(call, out, err, lang, rest, from, &piped)
             }

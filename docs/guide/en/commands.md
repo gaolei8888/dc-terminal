@@ -28,6 +28,10 @@ Everything else:
 | `dct peers` | the computers in the group, how busy each is, and its sessions |
 | `dct peers rename <computer> <new name>` / `remove <computer>` | rename one / take it out of the group |
 | `dct send <computer>/<session> "<text>"` | message another session; the session can be `#id` |
+| `dct task "<what to do>" [-p <project>] [--on <computer>] [--gpu] [--os macos\|linux\|windows] [--agent <name>] [--timeout 2h]` | dct picks a computer and opens a session there to do it; see [Let dct pick the computer](computers.md#let-dct-pick-the-computer) |
+| `dct task <computer>/<session> "<what to do>" [--timeout 2h]` | hand the work to one session and follow it; with no text it reads standard input |
+| `dct tasks` / `dct task show <id>` / `dct task stop <id>` | every task and how far it got / one in full / stop one |
+| `dct done <id> "<result>"` / `dct done <id> --failed "<why>"` | typed by the session doing the work, to hand it in |
 | `dct board login` / `logout` / `status` / `post <channel> [text]` | connect to board.metaclue.net: when someone mentions a session here, the message goes into it |
 | `dct game …` / `dct voice` | play match-3 games, talk to the octopus (Mac only, needs dco) |
 | `dct --version` / `--help` | which version you have / every command |

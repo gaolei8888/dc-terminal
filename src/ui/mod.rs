@@ -862,6 +862,7 @@ pub fn run(
         quota::poll(&mut app, std::time::Instant::now());
         // dct 是不是正在准备重启——每一屏都要，同 `live::poll_status`。
         poll_drain(&mut app, std::time::Instant::now());
+        poll_task_news(&mut app, std::time::Instant::now());
         // 别的电脑：起停后台线程、告诉它们在看哪几个、收它们的消息；这台
         // 被谁操作着。每一屏都要——会话底栏也亮在场提示。
         poll_remote(&mut app, std::time::Instant::now());
@@ -2709,6 +2710,36 @@ fn poll_drain(app: &mut App, now: std::time::Instant) {
         app.client()
             .and_then(|c| c.call(Request::DrainStatus { renew: false })),
     );
+}
+
+/// 多久取一次派活的消息。
+const TASK_NEWS_EVERY: Duration = Duration::from_secs(2);
+
+/// 派活的消息说在底栏。**取走就没有第二份**，所以只在看得见的时候取：人在会话里、
+/// 底栏上还有别的话、正在直播（横幅会盖住它），都先留在后台。
+fn can_say_task_news(app: &App) -> bool {
+    app.connected
+        && app.message.text.is_empty()
+        && !matches!(app.view, View::Attached(_))
+        && !live::is_live(&app.live)
+}
+
+fn poll_task_news(app: &mut App, now: std::time::Instant) {
+    if !can_say_task_news(app) {
+        return;
+    }
+    if app
+        .task_news_last_fetch
+        .is_some_and(|t| now.saturating_duration_since(t) < TASK_NEWS_EVERY)
+    {
+        return;
+    }
+    app.task_news_last_fetch = Some(now);
+    if let Ok(Response::TaskNews(news)) = app.client().and_then(|c| c.call(Request::TaskNews)) {
+        if !news.is_empty() {
+            app.message = news.join(" · ").replace('\n', " ").into();
+        }
+    }
 }
 
 /// 多久问一次本机的「远程操作」开关和在场名单。本机调用，便宜；在场窗口是
@@ -5301,6 +5332,21 @@ is_agent = true
 
     /// 底栏要写着「我在哪个项目」——而那个项目就是光标所在的那个组，
     /// 不再是一个可以跟屏幕上的列表对不上的字段。
+    #[test]
+    fn task_news_is_fetched_only_when_it_will_be_seen() {
+        let (mut app, _d) = App::test_app();
+        app.connected = true;
+        assert!(can_say_task_news(&app));
+        app.message = "别的话".into();
+        assert!(!can_say_task_news(&app));
+        app.message = "".into();
+        app.view = View::Attached(1);
+        assert!(!can_say_task_news(&app), "会话里的底栏是给 agent 那一屏用的");
+        app.view = View::Board;
+        app.live.id = "x".into();
+        assert!(!can_say_task_news(&app));
+    }
+
     #[test]
     fn bottom_bar_shows_current_project() {
         use ratatui::backend::TestBackend;
