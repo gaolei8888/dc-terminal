@@ -581,3 +581,324 @@ fn two_computers_join_and_leave_a_message_over_a_real_relay() {
 
     let _ = b.call(Request::Kill { id: sid });
 }
+
+// ---------- 派活 ----------
+
+#[cfg(unix)]
+use dct::{
+    mesh::task::choose::{Need, Why},
+    proto::{TaskFail, TaskNow, TaskView},
+};
+
+/// 一台能被杀掉、再起来的「电脑」：守护进程是子进程，家目录是临时的。
+#[cfg(unix)]
+struct Pc {
+    home: tempfile::TempDir,
+    child: Option<ChildGuard>,
+}
+
+/// 干活的替身：等到整段话，按正文第一行演一种结局。
+#[cfg(unix)]
+const WORKER: &str = r#"stty -icanon -echo min 1
+printf 'WORKER-BOX\n'
+all=
+while IFS= read -r l; do
+  all="$all$l "
+  case "$l" in *"dct done "*) n=${l#*dct done }; n=${n%% *};; *"照样先问用户"*) break;; esac
+done
+printf '\033[2J\033[HBUSY\n'
+case "$all" in
+  *FINISH*) "$DCT_BIN" done "$n" "测试都过了" ;;
+  *NESTED*) "$DCT_BIN" task "再派一个" -p proj > "$HOME/nested.txt" 2>&1; "$DCT_BIN" done "$n" "试过了" ;;
+  *LATER*) while [ ! -e "$HOME/go" ]; do sleep 0.2; done; "$DCT_BIN" done "$n" "晚到的结果" ;;
+  *ASK*) printf '\033[2J\033[HASKING\n'; exec cat ;;
+esac
+printf '\033[2J\033[HRESTING\n'
+exec cat
+"#;
+
+#[cfg(unix)]
+impl Pc {
+    fn new(name: &str, gateway: &str, relay: &str) -> Pc {
+        let home = tempfile::tempdir().unwrap();
+        let d = home.path().join(".dct");
+        std::fs::create_dir_all(d.join("profiles")).unwrap();
+        std::fs::create_dir_all(d.join("mesh")).unwrap();
+        std::fs::write(d.join("mesh").join("name"), name).unwrap();
+        std::fs::write(
+            d.join("profiles").join("dc.toml"),
+            format!("name = \"dc\"\ncommand = [\"echo\"]\npairable = true\n\n[api]\nbase_url = \"{gateway}/v1\"\nwire = \"anthropic\"\n"),
+        )
+        .unwrap();
+        let script = home.path().join("worker.sh");
+        std::fs::write(&script, WORKER).unwrap();
+        // 再用它盖掉内置的 claude：命令行不写 `--agent` 时默认派给 claude，测试里
+        // 不能真的去开它。
+        for name in ["worker", "claude"] {
+            std::fs::write(
+                d.join("profiles").join(format!("{name}.toml")),
+                format!(
+                    "name = \"{name}\"\ncommand = [\"/bin/sh\", \"{}\"]\nis_agent = true\nready_pattern = \"WORKER-BOX\"\nidle_pattern = \"WORKER-BOX|RESTING\"\nbusy_pattern = \"BUSY\"\nask_pattern = \"ASKING\"\n",
+                    script.display()
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(d.join("config.toml"), format!("[mesh]\nrelay = \"{relay}\"\n")).unwrap();
+        let mut pc = Pc { home, child: None };
+        pc.start();
+        pc
+    }
+
+    fn sock(&self) -> PathBuf {
+        self.home.path().join(".dct").join("daemon.sock")
+    }
+
+    fn start(&mut self) {
+        let bin = env!("CARGO_BIN_EXE_dct");
+        let child = Command::new(bin)
+            .arg("daemon")
+            .env("HOME", self.home.path())
+            .env("DCT_BIN", bin)
+            .env_remove("DCT_SESSION_ID")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        self.child = Some(ChildGuard(child));
+        wait_until("后台起来", Duration::from_secs(10), || Client::connect(&self.sock()).ok());
+    }
+
+    /// 硬杀：最坏的一种重启。
+    fn kill(&mut self) {
+        self.child = None;
+    }
+
+    fn call(&self, req: Request) -> Response {
+        let mut c = Client::connect(&self.sock()).unwrap();
+        c.call_within(req, Duration::from_secs(60)).unwrap()
+    }
+
+    fn task(&self, text: &str) -> TaskView {
+        let need = Need { agent: Some("worker".into()), ..Default::default() };
+        match self.call(Request::TaskNew {
+            text: text.into(),
+            project: "proj".into(),
+            need,
+            timeout_s: 7200,
+            from_session: None,
+        }) {
+            Response::TaskSent { task, .. } => task,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn until(&self, what: &str, id: &str, ok: impl Fn(&TaskView) -> bool) -> TaskView {
+        // 断线、没回报都按分钟算，所以等得久。
+        let deadline = Instant::now() + Duration::from_secs(900);
+        let mut last = None;
+        while Instant::now() < deadline {
+            if let Response::Tasks { tasks, .. } = self.call(Request::TaskList) {
+                let v = tasks.into_iter().find(|t| t.id == id && t.sent).unwrap();
+                if ok(&v) {
+                    println!("{what}");
+                    return v;
+                }
+                last = Some(v);
+            }
+            sleep(Duration::from_millis(200));
+        }
+        panic!("没等到「{what}」：{:?}", last.map(|v| (v.state, v.now, v.lost, v.auto)));
+    }
+
+    /// 像用户那样在这台上敲一条命令，回它打印的字。
+    fn cli(&self, args: &[&str]) -> String {
+        let o = Command::new(env!("CARGO_BIN_EXE_dct"))
+            .args(args)
+            .env("HOME", self.home.path())
+            .env("LC_ALL", "zh_CN.UTF-8")
+            .env_remove("DCT_SESSION_ID")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        println!("$ dct {args:?}\n{out}{err}");
+        assert!(o.status.success(), "{args:?}: {out}{err}");
+        out.into_owned()
+    }
+
+    fn cancel(&self, id: &str) {
+        let r = self.call(Request::TaskCancel { id: id.into(), from_session: None });
+        assert!(matches!(r, Response::Task(_)), "{r:?}");
+    }
+
+    fn sessions(&self) -> usize {
+        match self.call(Request::List) {
+            Response::Sessions(s) => s.len(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn live_sessions(&self) -> usize {
+        match self.call(Request::List) {
+            Response::Sessions(s) => {
+                s.iter().filter(|s| s.state != dct::session::SessionState::Stopped).count()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn news(&self) -> Vec<String> {
+        match self.call(Request::TaskNews) {
+            Response::TaskNews(v) => v,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// 两台进了同一组的电脑，项目 `proj` 只在 B 上有。B 的开关还关着。
+#[cfg(unix)]
+struct Two {
+    a: Pc,
+    b: Pc,
+    log: Arc<Mutex<String>>,
+    _relay: ChildGuard,
+    _keys: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+fn two_pcs() -> Two {
+    let srv = build_srv();
+    let keys = tempfile::tempdir().unwrap();
+    srv_ok(&srv, &["token", "keygen", "--out", &keys.path().display().to_string()]);
+    let (relay_guard, relay, relay_log) = start_relay(&srv, &keys.path().join("issuer.pub"));
+    let (gateway, _) = start_gateway(srv.clone(), keys.path().join("issuer.key"));
+    let a = Pc::new("电脑A", &gateway, &relay);
+    let b = Pc::new("电脑B", &gateway, &relay);
+    for pc in [&a, &b] {
+        pc.call(Request::SetSecret { profile: "dc".into(), value: "sk-e2e".into() });
+    }
+    a.call(Request::MeshLogin);
+    let Response::MeshInvite(invite) = a.call(Request::MeshInvite) else { panic!() };
+    wait_until("B 进组", Duration::from_secs(30), || {
+        let r = b.call(Request::MeshJoin { code: invite.code.clone(), name: String::new() });
+        matches!(r, Response::Mesh(_)).then_some(())
+    });
+
+    // 项目只在 B 上有。
+    let repo = b.home.path().join("proj");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
+            "--allow-empty", "-m", "x",
+        ],
+    ] {
+        assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+    }
+    b.call(Request::PinProject { dir: repo.display().to_string() });
+    Two { a, b, log: relay_log, _relay: relay_guard, _keys: keys }
+}
+
+/// 停下来却不交：提醒一次，还是没动静就说「停下了没回报」，不当成完成。真的要
+/// 等十分钟（闲五分钟、提醒、再闲五分钟）。
+#[test]
+#[ignore]
+#[cfg(unix)]
+fn a_session_that_stops_without_handing_in_is_reported_as_such() {
+    let Two { a, b, log: _log, _relay, _keys } = two_pcs();
+    b.call(Request::RemoteControl { set: Some(true) });
+    let t = a.task("QUIET");
+    let v = a.until("停下了没回报", &t.id, |t| t.now == Some(TaskNow::Quiet));
+    assert_eq!(v.state, TaskState::Delivered);
+    sleep(Duration::from_secs(2));
+    let news = a.news();
+    assert!(news.iter().any(|n| n.contains(&t.id) && !n.contains("派给了")), "{news:?}");
+}
+
+/// 自动派活的全程：开关关着不派 → 完成 → 要你回答、同项目排队 → 派出来的会话
+/// 不能再派 → 派活的关着时交活 → 做活的掉线又回来。要跑好几分钟：一分钟看一次
+/// 的那几样没有为了测试另开快档。「停下了没回报」要闲十分钟，单独一条测。
+#[test]
+#[ignore]
+#[cfg(unix)]
+fn a_task_finds_a_computer_and_survives_both_sides_going_away() {
+    let Two { mut a, mut b, log: relay_log, _relay, _keys } = two_pcs();
+
+    // 开关默认关着：不绕过。
+    let v = a.task("FINISH");
+    assert_eq!(v.state, TaskState::Failed(TaskFail::NoComputer));
+    let why = v.auto.unwrap().why;
+    assert!(why.contains(&("电脑B".into(), Why::SwitchOff)), "{why:?}");
+    assert!(why.contains(&("电脑A".into(), Why::NoProject)), "{why:?}");
+    assert_eq!(b.sessions(), 0);
+    b.call(Request::RemoteControl { set: Some(true) });
+    sleep(Duration::from_secs(2));
+    a.news();
+
+    // 完成。
+    let v = a.task("FINISH canary-4711");
+    assert_eq!(v.state, TaskState::Queued, "{:?}", v.auto);
+    let v = a.until("完成", &v.id, |t| t.state == TaskState::Done);
+    assert_eq!(v.result.as_deref(), Some("测试都过了"));
+    sleep(Duration::from_secs(2));
+    let news = a.news();
+    let about = |s: &str| news.iter().filter(|t| t.contains(&v.id) && t.contains(s)).count();
+    assert_eq!((about("派给了"), about("测试都过了")), (1, 1), "{news:?}");
+    assert!(a.news().is_empty());
+
+    // 命令行走一遍：不写 `--agent` 就是 claude（这里是替身）。
+    let said = a.cli(&["task", "把登录页的报错改成中文，跑完测试 FINISH", "-p", "proj"]);
+    assert!(said.contains("派给了 电脑B") && said.contains("没有别的会话在动这个项目"), "{said}");
+    let id = said.split('#').nth(1).unwrap()[..6].to_string();
+    a.until("命令行派的也完成了", &id, |t| t.state == TaskState::Done);
+    let all = a.cli(&["tasks"]);
+    assert!(all.contains(&id) && all.contains("proj → 电脑B/#"), "{all}");
+    assert!(a.cli(&["task", "show", &id]).contains("测试都过了"));
+
+    // 要你回答；同一个项目的下一个排队，停掉前一个就轮到它。它想再派，派不了。
+    let ask = a.task("ASK");
+    a.until("要你回答", &ask.id, |t| t.now == Some(TaskNow::NeedsYou));
+    let nested = a.task("NESTED");
+    assert_eq!(nested.state, TaskState::Waiting, "{:?}", nested.auto);
+    a.cancel(&ask.id);
+    a.until("排队的轮到了", &nested.id, |t| t.state == TaskState::Done);
+    let said = std::fs::read_to_string(b.home.path().join("nested.txt")).unwrap();
+    let no = ["不能再派任务", "cannot send out more tasks"];
+    assert!(no.iter().any(|n| said.contains(n)), "{said}");
+
+    // A 关着的时候 B 做完了：A 回来照样收得到，只说一次。
+    let before = b.sessions();
+    let later = a.task("LATER");
+    a.until("在做", &later.id, |t| t.now == Some(TaskNow::Working));
+    sleep(Duration::from_secs(2));
+    a.news();
+    a.kill();
+    std::fs::write(b.home.path().join("go"), "").unwrap();
+    sleep(Duration::from_secs(3));
+    a.start();
+    let v = a.until("重启后收到结果", &later.id, |t| t.state == TaskState::Done);
+    assert_eq!(v.result.as_deref(), Some("晚到的结果"));
+    sleep(Duration::from_secs(2));
+    assert_eq!(a.news().len(), 1);
+    assert_eq!(b.sessions(), before + 1, "没有开第二个会话");
+
+    // B 掉线：只标出来；回来之后接着跟，不多开一个。
+    std::fs::remove_file(b.home.path().join("go")).unwrap();
+    let lost = a.task("LATER");
+    a.until("又在做", &lost.id, |t| t.now == Some(TaskNow::Working));
+    let before = b.live_sessions();
+    b.kill();
+    a.until("联系不上", &lost.id, |t| t.lost);
+    b.start();
+    a.until("又联系上了", &lost.id, |t| !t.lost);
+    wait_until("B 的会话接回来", Duration::from_secs(60), || {
+        (b.live_sessions() >= before).then_some(())
+    });
+    assert_eq!(b.live_sessions(), before);
+
+    let log = relay_log.lock().unwrap().clone();
+    assert!(!log.contains("canary-4711"), "中转看不到正文：{log}");
+}
