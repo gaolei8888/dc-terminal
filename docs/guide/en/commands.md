@@ -22,6 +22,7 @@ Everything else:
 | `dct daemon` | run only the daemon, no board |
 | `dct gate` | the door in front of [dct in a browser](browser-and-vscode.md#dct-in-a-browser) |
 | `dct status [--json]` | whether dct is running and how many sessions are busy |
+| `dct quota [--json]` | how much of each quota is used, when it resets, and why one can't be read; see [Quotas](board.md#quotas) |
 | `dct attach <n>` | open just this session, without the board |
 | `dct login` / `invite` / `join <code>` | sign in to several computers, make an invite, join; see [Several computers](computers.md) |
 | `dct peers` | the computers in the group, how busy each is, and its sessions |

@@ -107,6 +107,9 @@ dct does not hand out work by itself yet: you decide which computer does what.
 
 - `dct peers` shows how busy each computer is: cores, free memory, load and GPU. Both computers
   need a version after 0.2.26.
+- **Your quotas in one line**: the top of the board shows how much of Claude, Codex and others you
+  have used and when each resets, and warns you before you run out.
+  [Quotas](docs/guide/en/board.md#quotas)
 - Rename a computer in the group: `dct peers rename <computer> <new name>`.
 - `1`…`9` go to your most recently used projects instead of following the alphabet.
 - After a restart, Codex reopens the latest conversation in its folder.

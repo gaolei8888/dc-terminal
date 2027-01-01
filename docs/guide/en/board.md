@@ -33,6 +33,27 @@ which agent and opens the session. `Tab` and the digits only move the cursor.
 The title line ends with the version that's running, and so does the settings
 page — it's the first thing anyone helping you will ask.
 
+### Quotas
+
+The top line of the session list shows how much of each quota is used and when it resets:
+
+```
+Quota  Claude 82% resets 14:30 · Codex 4% resets Jan 7 · DeepSeek ¥36
+```
+
+- Percentages are what you have used; each provider shows its tightest limit. Prepaid ones show
+  the balance, which has no reset time.
+- DC's gateway doesn't give a reset time, so DC shows only a percentage or a balance.
+- It turns yellow at 80% and red at 95%, with one reminder each, also on your phone if Telegram
+  is connected.
+- Numbers older than 30 minutes turn grey.
+- Providers you haven't set up are left out. Narrow windows keep the tightest and shorten the
+  rest to `+2`.
+- The tile grid doesn't have this line; press `g` for the list.
+- `dct quota` prints every detail.
+- GLM has no public way to check, and Claude's quota isn't available on Windows yet.
+- dct never reads your Claude or Codex login, and never asks a model just to check a quota.
+
 ### Picking a project
 
 `p` opens a list of the projects you've used, most recent first, with a search

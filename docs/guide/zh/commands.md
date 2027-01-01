@@ -21,6 +21,7 @@
 | `dct daemon` | 只跑守护进程，不开看板 |
 | `dct gate` | [浏览器里的 dct](browser-and-vscode.md#浏览器里的-dct) 前面那道门 |
 | `dct status [--json]` | dct 在不在运行、有几个会话在忙 |
+| `dct quota [--json]` | 各家额度用了多少、什么时候重置、查不到的是为什么；见[额度](board.md#额度) |
 | `dct attach <会话号>` | 只打开这一个会话，不经过看板 |
 | `dct login` / `invite` / `join <邀请码>` | 登录多电脑、出邀请码、加入；见[多电脑](computers.md) |
 | `dct peers` | 组里有哪几台电脑、各有多闲、开着哪些会话 |
