@@ -1502,7 +1502,7 @@ fn restore_sessions_with(
         } else {
             Some(record.tag.as_str())
         };
-        let resumed = mgr.restore(
+        let resumed = mgr.restore_tasked(
             &record.dir,
             &record.profile,
             secret.as_deref(),
@@ -1511,6 +1511,7 @@ fn restore_sessions_with(
             tag,
             record.conversation_id.as_deref(),
             record.id,
+            record.task.as_deref(),
         );
         if let Ok(id) = resumed {
             let resumed_by_id = crate::last_sessions::will_resume_by_id(record, all);
@@ -1696,7 +1697,7 @@ fn watch_resumed_by_id(
                         let tag = Some(r.tag.as_str()).filter(|t| !t.is_empty());
                         // 换一个新编号：重启后补投递的「继续」是按旧编号排的队，
                         // 新开的对话不该收到它（见 `resume_notes::step`）。
-                        let reason = match mgr.create_resuming(
+                        let reason = match mgr.restore_tasked(
                             &r.dir,
                             &r.profile,
                             w.secret.as_deref(),
@@ -1704,6 +1705,8 @@ fn watch_resumed_by_id(
                             false,
                             tag,
                             None,
+                            None,
+                            r.task.as_deref(),
                         ) {
                             Ok(_) => SessionResumeSkipReason::ConversationGone,
                             Err(e) => {

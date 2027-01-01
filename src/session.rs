@@ -658,6 +658,11 @@ struct Session {
     error_re: Option<regex::Regex>,
     /// 弹框等人时屏幕上一定有的串（profile 的 `ask_pattern`），见 `classify`。
     ask_re: Option<regex::Regex>,
+    /// 新会话的输入框出来了（profile 的 `ready_pattern`），见 `at_input`。
+    ready_re: Option<regex::Regex>,
+    /// 这个会话是哪个派来的任务开的。带着它的会话不能再派任务，所以跟着
+    /// `last-sessions.toml` 走，重启接回来还在。
+    task: Option<String>,
     /// profile 的 `activity_noise`，同上在 `create()` 里编译一次。`list()`
     /// 拿它洗掉看板 activity 那一列里的底栏噪音（`clean_activity`）。
     noise_re: Vec<regex::Regex>,
@@ -982,6 +987,11 @@ impl SessionManager {
 
     pub fn machine_name(&self) -> Option<String> {
         recover(self.machine_name.lock()).clone()
+    }
+
+    /// dct 说给 agent 的话用哪种语言。
+    pub fn agent_lang(&self) -> crate::i18n::Lang {
+        *recover(self.agent_lang.lock())
     }
 
     /// 那段说明用哪种语言，见 `agent_lang` 字段。
@@ -1378,6 +1388,7 @@ impl SessionManager {
                     restart_initiator: marks.initiator == Some(s.id),
                     held_messages: marks.held.get(&s.id).cloned().unwrap_or_default(),
                     unused: !s.submitted,
+                    task: s.task.clone(),
                 })
             })
             .collect();
@@ -1416,7 +1427,7 @@ impl SessionManager {
         secret: Option<&str>,
         profiles: &[Profile],
     ) -> Result<u32> {
-        self.create_inner(dir, profile_name, secret, profiles, false, None, None, None)
+        self.create_inner(dir, profile_name, secret, profiles, false, None, None, None, None)
     }
 
     /// `create()` 的姐妹方法：多一个 `resume` 开关，守护进程重启后恢复
@@ -1470,7 +1481,39 @@ impl SessionManager {
             restore_tag,
             conversation,
             None,
+            None,
         )
+    }
+
+    /// 给派来的任务开一个新会话。key 在会话出现在名册上的同一刻就带着。
+    pub fn create_for_task(
+        &self,
+        dir: &Path,
+        profile_name: &str,
+        secret: Option<&str>,
+        profiles: &[Profile],
+        task: &str,
+    ) -> Result<u32> {
+        self.create_inner(
+            dir, profile_name, secret, profiles, false, None, None, None, Some(task),
+        )
+    }
+
+    /// 这个会话是哪个派来的任务开的（任务的 key）。
+    pub fn task_of(&self, id: u32) -> Option<String> {
+        self.with_session(id, |s| Ok(s.task.clone())).ok().flatten()
+    }
+
+    /// 新会话的输入框看得见了，而且现在能替人打字。没写 `ready_pattern` 的
+    /// agent 永远是「不」。
+    pub fn at_input(&self, id: u32) -> bool {
+        let shown = self
+            .with_session(id, |s| {
+                Ok(s.state != SessionState::Asking
+                    && s.ready_re.as_ref().is_some_and(|r| r.is_match(&s.pty.screen_text())))
+            })
+            .unwrap_or(false);
+        shown && self.ready_for_keys(id)
     }
 
     /// 同 `create_resuming`，另外尽量沿用记下来的会话编号 `want_id`（重启前
@@ -1489,6 +1532,25 @@ impl SessionManager {
         conversation: Option<&str>,
         want_id: Option<u32>,
     ) -> Result<u32> {
+        self.restore_tasked(
+            dir, profile_name, secret, profiles, resume, restore_tag, conversation, want_id, None,
+        )
+    }
+
+    /// 同 `restore`，另外把派来的任务的 key 带回去。
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_tasked(
+        &self,
+        dir: &Path,
+        profile_name: &str,
+        secret: Option<&str>,
+        profiles: &[Profile],
+        resume: bool,
+        restore_tag: Option<&str>,
+        conversation: Option<&str>,
+        want_id: Option<u32>,
+        task: Option<&str>,
+    ) -> Result<u32> {
         self.create_inner(
             dir,
             profile_name,
@@ -1498,6 +1560,7 @@ impl SessionManager {
             restore_tag,
             conversation,
             want_id,
+            task,
         )
     }
 
@@ -1580,6 +1643,7 @@ impl SessionManager {
         restore_tag: Option<&str>,
         conversation: Option<&str>,
         want_id: Option<u32>,
+        task: Option<&str>,
     ) -> Result<u32> {
         let profile = self.resolve_profile(profile_name, profiles)?;
 
@@ -1652,6 +1716,7 @@ impl SessionManager {
         let busy_re = profile.busy_regex()?;
         let error_re = profile.error_regex()?;
         let ask_re = profile.ask_regex()?;
+        let ready_re = profile.ready_regex()?;
         let noise_re = profile.activity_noise_regexes()?;
         let is_agent = profile.is_agent;
 
@@ -1781,6 +1846,8 @@ impl SessionManager {
             busy_re,
             error_re,
             ask_re,
+            ready_re,
+            task: task.map(str::to_string),
             noise_re,
             pty,
             explanation_slot: Arc::new(Mutex::new(None)),
@@ -2436,6 +2503,10 @@ impl SessionManager {
     /// 安静丢掉，不是 tick() 该操心的事。有界、drop-oldest 那一半在
     /// `bridge.rs` 的消费端，见那边 `QUEUE_CAP` 的文档。
     fn maybe_notify(&self, s: &mut Session, kind: EventKind) {
+        // 派来的任务由发起的那台说「完成 / 要你回答」，这里再说一遍就重了。
+        if s.task.is_some() {
+            return;
+        }
         let tx = recover(self.event_tx.lock()).clone();
         if !should_notify(s.is_agent, s.first_input.is_empty(), tx.is_some()) {
             return;
@@ -6588,6 +6659,65 @@ mod tests {
         .unwrap();
         mgr.tick();
         assert!(!mgr.ready_for_keys(raw), "刚从忙变闲，还不够久");
+    }
+
+    /// 派来的任务只在输入框真的出来之后才送：屏幕看着空闲、却停在登录或信任
+    /// 文件夹上的，一个字都不能打。没写 `ready_pattern` 的永远不行。
+    #[test]
+    #[cfg(unix)]
+    fn at_input_needs_to_see_the_input_box() {
+        let mk = |name: &str, script: &str, ready: &str| {
+            Profile::from_toml(&crate::sys::testing::toml_with_sh(&format!(
+                r#"
+                name = "{name}"
+                command = ["/bin/sh", "-c", '{script}', "sh"]
+                is_agent = false
+                busy_pattern = "BUSY"
+                {ready}
+                "#
+            )))
+            .unwrap()
+        };
+        let mgr = SessionManager::new();
+        mgr.set_type_waits_for_test(Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let ready = r#"ready_pattern = "BOX""#;
+        mgr.register_profile(mk("login", "stty -icanon; printf LOGIN; cat", ready));
+        mgr.register_profile(mk("plain", "stty -icanon; printf BOX; cat", ""));
+        mgr.register_profile(mk("box", "stty -icanon; printf BOX; cat", ready));
+        let dir = tempfile::tempdir().unwrap();
+        let open = |p: &str| mgr.create(dir.path(), p, None, &[]).unwrap();
+        let (login, plain, boxed) = (open("login"), open("plain"), open("box"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !(mgr.at_input(boxed) && mgr.ready_for_keys(login) && mgr.ready_for_keys(plain)) {
+            assert!(Instant::now() < deadline);
+            mgr.tick();
+            sleep(Duration::from_millis(50));
+        }
+        assert!(!mgr.at_input(login));
+        assert!(!mgr.at_input(plain));
+    }
+
+    /// 任务的 key 跟着清单走：重启接回来还认得出「这是派出来干活的」。
+    #[test]
+    fn a_task_key_is_written_to_the_list_and_comes_back() {
+        let list = tempfile::tempdir().unwrap().keep().join("last-sessions.toml");
+        let mgr = SessionManager::new();
+        mgr.set_last_sessions_path(list.clone());
+        mgr.register_profile(fake_agent());
+        let repo = init_repo();
+        let id = mgr.create_for_task(repo.path(), "fake", None, &[], "k1").unwrap();
+        assert_eq!(mgr.task_of(id).as_deref(), Some("k1"));
+        let rec = crate::last_sessions::load(&list).remove(0);
+        assert_eq!(rec.task.as_deref(), Some("k1"));
+
+        let again = SessionManager::new();
+        again.register_profile(fake_agent());
+        let back = again
+            .restore_tasked(
+                &rec.dir, &rec.profile, None, &[], false, None, None, rec.id, rec.task.as_deref(),
+            )
+            .unwrap();
+        assert_eq!((back, again.task_of(back).as_deref()), (id, Some("k1")));
     }
 
     /// 停在弹框上等人的会话，dct 永远不替用户往里打字（交接、催停、留言都
