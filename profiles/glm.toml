@@ -85,3 +85,7 @@ url = "https://open.bigmodel.cn/api/anthropic/v1/messages"
 [api]
 base_url = "https://open.bigmodel.cn/api/anthropic"
 wire = "anthropic"
+
+# 没有公开的查询接口，不猜。
+[quota]
+source = "unavailable"

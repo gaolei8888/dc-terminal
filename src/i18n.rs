@@ -1453,6 +1453,150 @@ pub mod msg {
         )
     }
 
+    /// 看板顶上那一行额度的开头。
+    pub fn quota_title(lang: Lang) -> &'static str {
+        t!(lang, en: "Quota", zh: "额度")
+    }
+
+    /// 什么时候重置：今天写钟点，明天写「明天」，再远写日期。算不出本地时间
+    /// 就不写；已经过了写「已重置」。
+    pub fn quota_reset(
+        lang: Lang,
+        at: u64,
+        now: u64,
+        local: crate::sys::time::ToLocal,
+    ) -> Option<String> {
+        if at <= now {
+            return Some(t!(lang, en: "reset".to_string(), zh: "已重置".to_string()));
+        }
+        let (t, today) = (local(at)?, local(now)?);
+        Some(match t.day_number() - today.day_number() {
+            // 往回拨钟的那一晚也可能算出同一天，照样写钟点。
+            d if d <= 0 => {
+                let (h, m) = (t.hour, t.minute);
+                t!(lang, en: format!("resets {h:02}:{m:02}"), zh: format!("{h:02}:{m:02}重置"))
+            }
+            1 => t!(lang, en: "resets tomorrow".to_string(), zh: "明天重置".to_string()),
+            _ => {
+                const MONTHS: [&str; 12] = [
+                    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+                ];
+                let (mo, d) = (t.month, t.day);
+                let name = MONTHS.get(mo.wrapping_sub(1) as usize)?;
+                t!(lang, en: format!("resets {name} {d}"), zh: format!("{mo}/{d}重置"))
+            }
+        })
+    }
+
+    /// 窗口叫什么。来源没说多长的，就叫「用量」。
+    pub fn quota_window(lang: Lang, minutes: Option<u32>) -> String {
+        match minutes {
+            None | Some(0) => t!(lang, en: "usage".to_string(), zh: "用量".to_string()),
+            Some(10_080) => t!(lang, en: "this week".to_string(), zh: "本周".to_string()),
+            Some(m) if m % 1440 == 0 => {
+                let d = m / 1440;
+                t!(lang, en: format!("{d} days"), zh: format!("{d} 天"))
+            }
+            Some(m) if m % 60 == 0 => {
+                let h = m / 60;
+                t!(lang, en: format!("{h} hours"), zh: format!("{h} 小时"))
+            }
+            Some(m) => t!(lang, en: format!("{m} min"), zh: format!("{m} 分钟")),
+        }
+    }
+
+    /// 到 80% / 95% 的那句提醒：底栏和手机上是同一句。
+    pub fn quota_notice(
+        lang: Lang,
+        label: &str,
+        w: &crate::quota::Window,
+        now: u64,
+        local: crate::sys::time::ToLocal,
+    ) -> String {
+        let (name, used) = (quota_window(lang, w.minutes), w.used);
+        let reset = w.resets_at.and_then(|at| quota_reset(lang, at, now, local));
+        let mut s = t!(
+            lang,
+            en: format!("{label} quota ({name}): {used}% used"),
+            zh: format!("{label} 的额度（{name}）已经用了 {used}%"),
+        );
+        if let Some(r) = reset {
+            s.push_str(t!(lang, en: ", ", zh: "，"));
+            s.push_str(&r);
+        }
+        s
+    }
+
+    pub fn quota_balance(lang: Lang, amount: &str) -> String {
+        t!(lang, en: format!("balance {amount}"), zh: format!("余额 {amount}"))
+    }
+
+    /// 这个数是多久以前的。
+    pub fn quota_age(lang: Lang, secs: u64) -> String {
+        match secs {
+            0..=59 => t!(lang, en: "just now".to_string(), zh: "刚刚".to_string()),
+            60..=3599 => {
+                let m = secs / 60;
+                t!(lang, en: format!("{m} min ago"), zh: format!("{m} 分钟前"))
+            }
+            3600..=86_399 => {
+                let h = secs / 3600;
+                t!(lang, en: format!("{h} h ago"), zh: format!("{h} 小时前"))
+            }
+            _ => {
+                let d = secs / 86_400;
+                t!(lang, en: format!("{d} d ago"), zh: format!("{d} 天前"))
+            }
+        }
+    }
+
+    /// 为什么查不到。
+    pub fn quota_problem(lang: Lang, p: &crate::quota::QuotaProblem) -> String {
+        use crate::quota::QuotaProblem as P;
+        match p {
+            P::NotOffered => t!(
+                lang,
+                en: "not available: this provider has no public way to ask".to_string(),
+                zh: "查不到：这一家没有公开的查询办法".to_string(),
+            ),
+            P::NoKey => t!(
+                lang,
+                en: "no key yet (press c on the board to add one)".to_string(),
+                zh: "还没填密钥（看板上按 c 填）".to_string(),
+            ),
+            P::KeyRefused => t!(
+                lang,
+                en: "the key was refused; dct will ask again once you change it".to_string(),
+                zh: "密钥不被接受，换了密钥会再查".to_string(),
+            ),
+            P::Unreachable => t!(
+                lang,
+                en: "could not reach the provider; trying again later".to_string(),
+                zh: "连不上这一家，过一会儿再试".to_string(),
+            ),
+            P::Status(code) => t!(
+                lang,
+                en: format!("the provider answered with an error ({code}); trying again later"),
+                zh: format!("这一家回了个错误（{code}），过一会儿再试"),
+            ),
+            P::NothingInAnswer => t!(
+                lang,
+                en: "the answer has no quota in it (probably no limit is set)".to_string(),
+                zh: "回答里没有额度（多半是没设上限）".to_string(),
+            ),
+            P::NotYet => t!(
+                lang,
+                en: "no reading yet; it appears after the agent has answered once".to_string(),
+                zh: "还没读到过，它答过一次话之后才有".to_string(),
+            ),
+            P::BadRule(why) => t!(
+                lang,
+                en: format!("the [quota] section in the profile is wrong: {why}"),
+                zh: format!("profile 里的 [quota] 写得不对：{why}"),
+            ),
+        }
+    }
+
     /// `dct status` 的三句人话。不说「守护进程」「协议」——读的人不写代码。
     pub fn status_up(lang: Lang, total: usize, busy: usize) -> String {
         t!(

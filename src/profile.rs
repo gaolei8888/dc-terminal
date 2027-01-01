@@ -228,6 +228,10 @@ pub struct Profile {
     /// 这台电脑没登录多电脑（`dct send` 会答「没登录」）时什么都不加。
     #[serde(default)]
     pub note_args: Vec<String>,
+    /// 这一家的额度从哪儿读，见 `quota::rule`。没写 = 看板上没有它。
+    /// 写坏了也不影响 profile 别的部分，由 `dct quota` 说出来。
+    #[serde(default)]
+    pub quota: Option<crate::quota::rule::QuotaSpec>,
 }
 
 /// 把参数里的 `{id}` 换成真正的 id。

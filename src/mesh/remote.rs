@@ -120,7 +120,9 @@ pub fn capability_of(req: &Request) -> Option<Capability> {
         | Request::DrainStatus { .. }
         | Request::DrainCancel
         | Request::RemoteCall { .. }
-        | Request::RemoteControl { .. } => None,
+        | Request::RemoteControl { .. }
+        // 这一版只给本机看，把各台电脑合到一起是下一步。
+        | Request::Quota { .. } => None,
     }
 }
 
@@ -340,6 +342,7 @@ mod tests {
             },
             Request::PinProject { dir: "/p".into() },
             Request::RemoteControl { set: Some(true) },
+            Request::Quota { lang: crate::i18n::Lang::Zh },
             Request::RemoteCall {
                 peer: "pc".into(),
                 req: Box::new(Request::List),

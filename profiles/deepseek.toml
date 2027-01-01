@@ -85,3 +85,13 @@ url = "https://api.deepseek.com/anthropic/v1/messages"
 [api]
 base_url = "https://api.deepseek.com/anthropic"
 wire = "anthropic"
+
+# 字段名出自官方文档 https://api-docs.deepseek.com/api/get-user-balance （2027-01-01 查）。
+# 可能同时有人民币和美元两份。
+[quota]
+source = "http"
+url = "https://api.deepseek.com/user/balance"
+
+[[quota.balance]]
+path = "balance_infos.*.total_balance"
+currency_path = "balance_infos.*.currency"
