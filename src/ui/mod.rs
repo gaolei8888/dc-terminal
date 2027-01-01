@@ -35,6 +35,7 @@ mod live;
 mod pair_view;
 mod phone;
 mod pick;
+mod quota;
 mod secret;
 mod settings_view;
 mod web;
@@ -858,6 +859,7 @@ pub fn run(
         live::poll_status(&mut app, std::time::Instant::now());
         // 多电脑现状：后台线程问、这里收，绘制路径上不发请求（见 `computers`）。
         computers::poll(&mut app, std::time::Instant::now());
+        quota::poll(&mut app, std::time::Instant::now());
         // dct 是不是正在准备重启——每一屏都要，同 `live::poll_status`。
         poll_drain(&mut app, std::time::Instant::now());
         // 别的电脑：起停后台线程、告诉它们在看哪几个、收它们的消息；这台
@@ -4129,6 +4131,7 @@ is_agent = true
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         };

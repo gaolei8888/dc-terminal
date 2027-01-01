@@ -23,7 +23,7 @@ pub(crate) const POLL_EVERY: Duration = Duration::from_secs(5);
 /// 「我的电脑」最多列几台，多的只报个数。
 pub(crate) const MAX_SHOWN: usize = 5;
 
-type Reply = Result<Response, String>;
+pub(super) type Reply = Result<Response, String>;
 
 /// 看板上多电脑那一块的全部状态。
 #[derive(Default)]
@@ -87,7 +87,7 @@ fn announce(app: &mut App) {
 }
 
 /// 在后台线程里发一条请求，结果从返回的通道里取。
-fn spawn_call(socket: PathBuf, req: Request, timeout: Duration) -> Receiver<Reply> {
+pub(super) fn spawn_call(socket: PathBuf, req: Request, timeout: Duration) -> Receiver<Reply> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let r = crate::client::Client::connect(&socket)
