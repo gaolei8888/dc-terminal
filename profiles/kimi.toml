@@ -85,3 +85,12 @@ url = "https://api.moonshot.cn/anthropic/v1/messages"
 [api]
 base_url = "https://api.moonshot.cn/anthropic"
 wire = "anthropic"
+
+# 字段名出自官方文档 https://platform.kimi.com/docs/api/balance （2027-01-01 查），单位是元。
+[quota]
+source = "http"
+url = "https://api.moonshot.cn/v1/users/me/balance"
+
+[[quota.balance]]
+path = "data.available_balance"
+currency = "CNY"

@@ -1137,6 +1137,36 @@ impl SessionManager {
         recover(self.pair_models_home.lock()).clone()
     }
 
+    /// 让这个会话的 agent 顺手把额度交过来的参数，见 `quota::hook`。profile 没
+    /// 声明、不知道 dct 家目录（单元测试）、在 Windows 上（命令要过一层 shell，
+    /// 没测过）都是空的。
+    fn quota_args(
+        &self,
+        profile: &Profile,
+        command: &[String],
+        env: &std::collections::BTreeMap<String, String>,
+        dir: &Path,
+    ) -> Vec<String> {
+        use crate::quota::{hook, rule::{QuotaRule, QuotaSpec}};
+        let Some(QuotaSpec::Rule(QuotaRule::Statusline { args })) = &profile.quota else {
+            return Vec::new();
+        };
+        let (Some(home), Ok(exe)) = (self.dct_home(), crate::daemon::own_exe()) else {
+            return Vec::new();
+        };
+        if cfg!(windows) {
+            return Vec::new();
+        }
+        let user_home = crate::sys::home();
+        let config = env
+            .get("CLAUDE_CONFIG_DIR")
+            .cloned()
+            .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok());
+        let config = hook::config_dir(config, user_home.as_deref());
+        let user = hook::user_statusline(config.as_deref(), dir, user_home.as_deref());
+        hook::session_args(args, command, &profile.name, &exe, &home, user)
+    }
+
     /// 把自带运行时重新挂一遍守护进程的 PATH。
     ///
     /// **建 agent 会话之前必须调一次。** 守护进程启动时已经挂过，但那一刻
@@ -1703,6 +1733,8 @@ impl SessionManager {
                 command.extend(crate::profile::fill_note(&profile.note_args, &note));
             }
         }
+
+        command.extend(self.quota_args(&profile, &command, &env, dir));
 
         let pty = PtySession::spawn(&command, &env, dir, 40, 120)?;
 
@@ -3094,6 +3126,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -3169,6 +3202,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -3205,6 +3239,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -3242,6 +3277,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -4012,6 +4048,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
         });
         m.set_backend(Some(Arc::new(ByScreenTail)));
@@ -6205,6 +6242,31 @@ mod tests {
         let args = probe_args(&mgr, id, tmp.path());
         assert!(args.contains("[--resume]\n[abc]\n[--note]"), "{args}");
         assert!(args.contains(&format!("是电脑「Mac 2」上的 {id} 号会话")), "{args}");
+    }
+
+    /// 声明了 `[quota] source = "statusline"` 的会话带上指向 `dct quota-hook` 的
+    /// 设置；没声明的一个字都不多。
+    #[cfg(unix)]
+    #[test]
+    fn spawn_adds_the_quota_hook_only_for_profiles_that_declare_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::new();
+        mgr.set_pair_models_home(home.path().to_path_buf());
+        mgr.register_profile(note_probe_profile(
+            "[quota]\nsource = \"statusline\"\nargs = [\"--settings\", \"{settings}\"]",
+        ));
+        let id = mgr.create(tmp.path(), "note-probe", None, &[]).unwrap();
+        let args = probe_args(&mgr, id, tmp.path());
+        assert!(args.contains("[--settings]\n[{\"statusLine\":"), "{args}");
+        assert!(args.contains("quota-hook 'note-probe'"), "{args}");
+        assert!(args.contains(home.path().to_str().unwrap()), "{args}");
+
+        mgr.register_profile(note_probe_profile(""));
+        let other = tempfile::tempdir().unwrap();
+        let id = mgr.create(other.path(), "note-probe", None, &[]).unwrap();
+        let args = probe_args(&mgr, id, other.path());
+        assert!(!args.contains("settings") && !args.contains("quota"), "{args}");
     }
 
     #[test]

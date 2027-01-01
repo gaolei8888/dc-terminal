@@ -72,6 +72,9 @@ pub enum EventKind {
     Failed,
     /// 会话自己没了
     Vanished,
+    /// 跟哪个会话都没关系的一句话（额度快用完了）。整句写在 `Event::name` 里，
+    /// `session` 是 0、没有意义。
+    Notice,
 }
 
 /// 一个值得告诉用户的事。**字段全是已经成文的用户语言**——守护进程是

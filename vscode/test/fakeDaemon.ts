@@ -10,7 +10,7 @@ import path from "node:path";
  * macOS 的 unix socket 路径上限约 104 字节，所以目录名尽量短。
  */
 export interface FakeOptions {
-  /** `Hello` 回的协议号，默认 28。 */
+  /** `Hello` 回的协议号，默认 31。 */
   protocol?: number;
   /** `Instance` 回的开机编号，默认 7。 */
   instance?: number;
@@ -58,7 +58,7 @@ export async function startFakeDaemon(initial: FakeOptions = {}): Promise<FakeDa
     const answer = (request: unknown): unknown => {
       const custom = options.reply?.(request);
       if (custom !== undefined) return custom;
-      if (request === "Hello") return { Hello: { protocol: options.protocol ?? 30 } };
+      if (request === "Hello") return { Hello: { protocol: options.protocol ?? 31 } };
       if (request === "Instance") return { Instance: { id: options.instance ?? 7 } };
       if (request === "List") return { Sessions: [] };
       return { Error: { BadRequest: "unrecognised in fake daemon" } };

@@ -272,7 +272,7 @@ fn read_seed(path: &Path) -> Result<[u8; 32]> {
 /// 写到旁边的临时文件、落盘、再 rename 到正式位置。rename 在同一个目录里是
 /// 原子的（Windows 上 std 用的是 `MoveFileExW(REPLACE_EXISTING)`，
 /// `create_private` 那边已经给全了共享位，见它的注释）。
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write as _;
     let tmp = tmp_path(path);
     let write = || -> std::io::Result<()> {

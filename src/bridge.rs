@@ -1169,7 +1169,13 @@ impl Bridge {
             };
             let text = self.compose_outbound(&events);
             if let Ok(id) = self.ch.send(to, &text) {
-                match events.as_slice() {
+                // 额度提醒不属于任何会话，长按回复它没有地方可送。
+                let about: Vec<&Event> = events
+                    .iter()
+                    .filter(|e| e.kind != crate::channel::EventKind::Notice)
+                    .collect();
+                match about.as_slice() {
+                    [] => {}
                     // 只关涉一个会话：进单会话映射，`route()` 的规则 1
                     // 能直接用。
                     [only] => self.record_push(id, only.session),
@@ -1309,6 +1315,15 @@ fn event_verb(kind: crate::channel::EventKind) -> &'static str {
         crate::channel::EventKind::Stopped => "干完停下来了",
         crate::channel::EventKind::Failed => "报错了",
         crate::channel::EventKind::Vanished => "自己不见了",
+        crate::channel::EventKind::Notice => "",
+    }
+}
+
+/// 一件事写成一行。
+fn event_line(e: &Event) -> String {
+    match e.kind {
+        crate::channel::EventKind::Notice => e.name.clone(),
+        kind => format!("{}{}", event_label(e), event_verb(kind)),
     }
 }
 
@@ -1327,12 +1342,12 @@ pub fn merge(events: &[Event], lang: crate::i18n::Lang) -> String {
     let _ = lang;
     if events.len() == 1 {
         let e = &events[0];
-        return format!("{}{}", event_label(e), event_verb(e.kind));
+        return event_line(e);
     }
     let lines: Vec<String> = events
         .iter()
         .enumerate()
-        .map(|(i, e)| format!("{}. {}{}", i + 1, event_label(e), event_verb(e.kind)))
+        .map(|(i, e)| format!("{}. {}", i + 1, event_line(e)))
         .collect();
     format!("有 {} 件事：\n{}", events.len(), lines.join("\n"))
 }
@@ -3220,6 +3235,16 @@ mod tests {
         }
     }
 
+    /// 额度提醒：整句照发，不套「某某会话怎么了」。
+    #[test]
+    fn a_notice_is_sent_as_it_is() {
+        use crate::channel::EventKind::{Notice, Stopped};
+        let n = named_event(0, Notice, "Claude 额度用了 82%", "");
+        assert_eq!(merge(std::slice::from_ref(&n), crate::i18n::Lang::Zh), "Claude 额度用了 82%");
+        let both = merge(&[named_event(1, Stopped, "甲", "p"), n], crate::i18n::Lang::Zh);
+        assert!(both.ends_with("\n2. Claude 额度用了 82%"), "{both}");
+    }
+
     /// 合并不需要模型。断网八小时不该在恢复瞬间收到五百条。
     #[test]
     fn several_events_become_one_message() {
@@ -3857,6 +3882,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         });
@@ -3941,6 +3967,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         });
@@ -3994,6 +4021,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         });

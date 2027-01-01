@@ -14,6 +14,7 @@ dct —— vibe coding 终端
   dct              打开会话看板（守护进程没在跑就自动拉起）
   dct ps           列出后台在跑的会话
   dct status       看 dct 在不在运行、有几个会话在忙；加 --json 给别的程序读
+  dct quota        看各家额度用了多少、什么时候重置、查不到的是为什么；加 --json 给别的程序读
   dct stop <会话号> 停掉某个会话，可以给多个
   dct stop --all   停掉全部会话
   dct kill <会话号> 强制杀掉，不给它收尾的时间；可以给多个
@@ -87,7 +88,7 @@ dct —— vibe coding 终端
   dct --version    看装的是哪一版
   dct --help       看这段
 
-ps / status / stop / kill / prune 都不会拉起守护进程：问「有没有东西在跑」不该把
+ps / status / quota / stop / kill / prune 都不会拉起守护进程：问「有没有东西在跑」不该把
 「没有」变成「有」。restart 不在此列——它是一句祈使句，要的是「敲完之后
 后台跑着新的」。
 ";
@@ -135,6 +136,11 @@ fn main() -> Result<()> {
             };
             dct::cli::run_status(&socket_path(), cli_lang(), json)
         }
+        Some("quota") => {
+            std::process::exit(dct::quota::cli::run(&socket_path(), cli_lang(), &args[1..]))
+        }
+        // claude 刷新底栏时跑的（见 `quota::hook`）。不给用户敲，不进帮助。
+        Some("quota-hook") => std::process::exit(dct::quota::hook::run(&args[1..])),
         Some("stop") => {
             let target = dct::cli::parse_target_args(&args[1..], cli_lang(), "stop");
             let code = dct::cli::run_stop(&socket_path(), cli_lang(), target)?;

@@ -425,8 +425,21 @@ pub(crate) fn run_with_hooks(
         }));
     }
 
+    // 各家额度。后台线程只在真正的守护进程里起：测试不该去读这台电脑上真实的
+    // `~/.codex`，更不该拿假密钥去打真网站。
+    let quota = Arc::new(crate::quota::watch::Center::new(
+        socket.parent().unwrap_or(Path::new(".")),
+        profiles_dir.clone(),
+        secrets.clone(),
+        Some(event_tx.clone()),
+    ));
+    if should_install_skill(socket, crate::proto::socket_path().as_path()) {
+        quota.spawn();
+    }
+
     for conn in listener.incoming() {
         let conn = conn?;
+        let qt = quota.clone();
         let m = mgr.clone();
         let s = store.clone();
         let sec = secrets.clone();
@@ -440,7 +453,7 @@ pub(crate) fn run_with_hooks(
         let mc = mesh_ctl.clone();
         let dr = drain.clone();
         std::thread::spawn(move || {
-            if let Err(e) = serve(conn, m, s, sec, pd, ph, br, et, wb, pr, lv, mc, dr) {
+            if let Err(e) = serve(conn, m, s, sec, pd, ph, br, et, wb, pr, lv, mc, dr, qt) {
                 eprintln!("连接处理失败: {e}");
             }
         });
@@ -476,7 +489,7 @@ pub(crate) struct DrainHooks {
 /// 和大多数安装器都这么做）之后，`/proc/self/exe` 读出来是
 /// `…/dct (deleted)`——那个文件已经不在了，同一个路径上现在是新版本，正是
 /// 要起的那个。
-fn own_exe() -> Result<PathBuf> {
+pub(crate) fn own_exe() -> Result<PathBuf> {
     Ok(strip_deleted(std::env::current_exe()?))
 }
 
@@ -1940,6 +1953,7 @@ fn serve(
     live: Arc<crate::live::LiveState>,
     mesh: Arc<MeshCtl>,
     drain: Arc<DrainCtl>,
+    quota: Arc<crate::quota::watch::Center>,
 ) -> Result<()> {
     let mut out = stream.try_clone()?;
     let reader = BufReader::new(stream);
@@ -1986,6 +2000,7 @@ fn serve(
             ),
             Ok(Request::DrainStatus { renew }) => drain.status(renew),
             Ok(Request::DrainCancel) => drain.cancel(),
+            Ok(Request::Quota { lang }) => Response::Quota(quota.view(lang)),
             // 远程操作这两条要用到多电脑那一路（`MeshCtl`），也只从本机
             // socket 上来（`Origin::Local`）：局域网手机页不能替这台电脑开门，
             // 也不能借这台电脑去操作别的电脑。
@@ -2294,7 +2309,8 @@ fn handle(
         // - `RemoteCall`：不许借这台电脑去操作第三台（A 转跳到 C）；
         // - `RemoteControl`：「允许我的其他电脑操作这台」的开关连读都不给——
         //   让别人替这台电脑开门，等于没有这道门。
-        Request::RemoteCall { .. } | Request::RemoteControl { .. } => {
+        // - `Quota`：这一版只给本机看。
+        Request::RemoteCall { .. } | Request::RemoteControl { .. } | Request::Quota { .. } => {
             Ok(Response::Error(ErrorCode::RemoteForbidden))
         }
         Request::List => Ok(Response::Sessions(mgr.list())),
@@ -4497,6 +4513,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -4732,6 +4749,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -5171,6 +5189,17 @@ mod tests {
     }
 
     /// 第二道：就算路由层漏了，`Kill` 这种白名单外的请求进了 `handle` 也到不了执行。
+    /// 额度这一版只给本机看：手机页和别的电脑都问不到。
+    #[test]
+    fn quota_is_answered_on_the_local_socket_only() {
+        let home = tempfile::tempdir().unwrap();
+        for origin in [remote(), Origin::Http] {
+            let req = Request::Quota { lang: crate::i18n::Lang::Zh };
+            let resp = handle_from(origin, home.path(), req);
+            assert!(matches!(resp, Response::Error(ErrorCode::RemoteForbidden)), "{resp:?}");
+        }
+    }
+
     #[test]
     fn remote_origin_is_refused_off_whitelist_even_inside_handle() {
         let home = tempfile::tempdir().unwrap();
@@ -5769,6 +5798,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }

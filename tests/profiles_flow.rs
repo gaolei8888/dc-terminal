@@ -154,6 +154,7 @@ fn two_projects_each_keep_their_own_agent_over_the_wire() {
         conversation_file: Default::default(),
         conversation_file_key: Default::default(),
         note_args: Default::default(),
+        quota: None,
         pairable: false,
         backend_only: false,
     };

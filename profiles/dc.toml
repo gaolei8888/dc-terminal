@@ -46,3 +46,27 @@ url = "https://dc-llm.tzspace.cn/v1/chat/completions"
 [api]
 base_url = "https://dc-llm.tzspace.cn/v1"
 wire = "openai"
+
+# 额度：网关的 /v1/key（dc_llm 的 admin-proxy/app/routes_public.py）。
+# 没设上限时 `budget` 是 null，那就没有百分比。网关不给重置时间，这里也就不写。
+# 余额单位是微元。`wallet_balance` 只在真按钱包扣费时才有，是零就是真没钱了；
+# `credit_balance` 没启用钱包时从不扣、常年是零，零就当没有。
+[quota]
+source = "http"
+url = "https://dc-llm.tzspace.cn/v1/key"
+
+[[quota.windows]]
+id = "budget"
+used = "budget.used_tokens"
+limit = "budget.budget_tokens"
+
+[[quota.balance]]
+path = "wallet_balance"
+currency = "CNY"
+per_unit = 1000000
+
+[[quota.balance]]
+path = "credit_balance"
+currency = "CNY"
+per_unit = 1000000
+skip_zero = true
