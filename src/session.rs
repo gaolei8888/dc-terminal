@@ -2824,6 +2824,20 @@ mod tests {
         }
     }
 
+    /// 新版的底栏改成了小写（2027-01-01，claude 2.1.358 实拍）。两种都认，
+    /// 锚在最后一行的规矩不变。
+    #[test]
+    fn the_lower_case_trust_dialog_is_asking_too() {
+        let now = CLAUDE_TRUST_DIALOG
+            .replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel");
+        assert_ne!(now, CLAUDE_TRUST_DIALOG);
+        for name in ["claude", "deepseek", "glm", "kimi", "qwen-api"] {
+            assert_eq!(classify_with(name, &now), Some(SessionState::Asking), "{name}");
+        }
+        let quoted = format!(" enter to confirm · esc to cancel\n{CLAUDE_WAITING_FOR_YOU}");
+        assert_eq!(classify_with("claude", &quoted), Some(SessionState::Idle));
+    }
+
     /// agent 的回答里引用了弹框那句话（比如它在讲这个功能），屏幕底下是正常的
     /// 空闲提示符——不能判成等人。这就是 `ask_pattern` 要整行锚定的原因。
     #[test]
