@@ -33,6 +33,8 @@ pub mod net;
 pub mod remote;
 pub mod remote_host;
 pub mod store;
+pub mod task;
+pub mod task_cli;
 
 /// 中转的默认地址。`~/.dct/config.toml` 里 `[mesh] relay = "…"` 可以改。
 ///
@@ -184,6 +186,12 @@ pub struct Mesh {
     /// SHA-256，不存码本身）。同一个码只送一次：再敲就直接说已作废，中转
     /// 冒充发邀请的那台，每个码也只换得到一次猜的机会。只在内存里。
     pub(crate) spent_codes: Vec<[u8; 32]>,
+    /// 派出去的、收到的活（`task` 模块）。改它一律走 `commit_tasks`：先落盘再换。
+    tasks: task::Book,
+    /// 任务记录坏了，被挪到了这里。
+    tasks_damaged: Option<std::path::PathBuf>,
+    /// 会话从什么时候起一直闲着（unix 秒），催活用。
+    idle_since: HashMap<u32, u64>,
 }
 
 impl Mesh {
@@ -234,6 +242,9 @@ impl Mesh {
             invite_seq: 0,
             outbox: Vec::new(),
             spent_codes: Vec::new(),
+            tasks: Default::default(),
+            tasks_damaged: None,
+            idle_since: HashMap::new(),
         }
     }
 
@@ -242,7 +253,9 @@ impl Mesh {
         let keys = store.load_or_create_keys(&os_rand)?;
         let name = store.name()?;
         let roster = store.roster()?;
+        let (tasks, damaged) = store.load_tasks()?;
         let mut m = Mesh::new(keys, name, roster);
+        (m.tasks, m.tasks_damaged) = (tasks, damaged);
         m.auto_name = !store.has_chosen_name();
         Ok(m.with_store(store))
     }
@@ -493,6 +506,9 @@ impl Mesh {
             // 答复只该作为 `ask` 的回信回来；从轮询里进来的是对方超时之后才
             // 到的那一封，丢掉、不回（同 `Receipt`）。
             Kind::RemoteReply => Step::Done(None),
+            // 收活只是记下来，敲进会话由投递线程做，所以当场就能答。
+            Kind::Task => Step::Done(self.take_task_message(&m)),
+            Kind::TaskReply => Step::Done(None),
         }
     }
 
@@ -555,6 +571,8 @@ pub fn worst_case(req: &crate::proto::Request) -> Option<std::time::Duration> {
         R::MeshPeers => call + deliver::STATUS_ASK_TIMEOUT,
         // 中转回 `Busy` 时换个 id 再问一次。
         R::MeshSend { .. } => deliver::SEND_ASK_TIMEOUT * 2,
+        R::TaskSend { .. } => deliver::SEND_ASK_TIMEOUT,
+        R::TaskList | R::TaskCancel { .. } | R::TaskDone { .. } => call,
         // 最多问 `REMOTE_CALL_ATTEMPTS` 次，每次 `CALL_TIMEOUT`；封信、拆信
         // 只在本机做，留一点余量。看板那边等 30 秒（`Client::call_within`），
         // 必须比这个长。

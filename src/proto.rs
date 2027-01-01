@@ -160,9 +160,13 @@ use crate::session::{ScrollBy, ScrollState, SessionInfo, SessionState};
 /// `RemoteUnavailable` / `RemoteForbidden`。
 ///
 /// 29 = 电脑改名：多了 `Request::MeshRename`、`MeshProblem::NameTaken`。
-/// 30 = 电脑报负载：`PeerView` 多了 `load`。
+/// 30 = 电脑报负载：`PeerView` 多了 `load`。（派活那条分支也用过 30，没发过版。）
 /// 31 = 各家额度：多了 `Request::Quota`、`Response::Quota(QuotaView)`。
-pub const PROTOCOL_VERSION: u32 = 31;
+///
+/// 32 = 派活：多了 `Request::TaskSend` / `TaskList` / `TaskCancel` / `TaskDone`、
+/// `Response::TaskSent` / `Task` / `Tasks`，`MeshProblem` 多了 `NoSuchTask` /
+/// `TaskNotYours` / `TaskNotStarted` / `TaskClosed` / `TooManyTasks` / `EmptyText`。
+pub const PROTOCOL_VERSION: u32 = 32;
 
 /// 对面那个守护进程能不能用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,6 +594,27 @@ pub enum Request {
         text: String,
         from_session: Option<u32>,
     },
+    /// 把一件事派给 `to`（地址同 `MeshSend`），记下来跟到有结果为止。
+    TaskSend {
+        to: String,
+        text: String,
+        timeout_s: u64,
+        from_session: Option<u32>,
+    },
+    /// 这台电脑派出去的、收到的活。
+    TaskList,
+    /// 只有派活的那个会话、或者会话外的终端能取消。
+    TaskCancel {
+        id: String,
+        from_session: Option<u32>,
+    },
+    /// 交活。只认接活的那个会话。
+    TaskDone {
+        id: String,
+        text: String,
+        failed: bool,
+        from_session: Option<u32>,
+    },
     /// `dct restart`：进入「准备重启」，等会话停下、到点催一句，然后记下
     /// 状态、交给脱离的小进程重启。已经在排空时再发一次只回当前进度，
     /// 不重新开始。`initiator` 是敲 `dct restart` 的那个会话（不等它）。
@@ -799,6 +824,36 @@ impl std::fmt::Debug for Request {
                 .field("text_chars", &text.chars().count())
                 .field("from_session", from_session)
                 .finish(),
+            Request::TaskSend {
+                to,
+                text,
+                timeout_s,
+                from_session,
+            } => f
+                .debug_struct("TaskSend")
+                .field("to", to)
+                .field("text_chars", &text.chars().count())
+                .field("timeout_s", timeout_s)
+                .field("from_session", from_session)
+                .finish(),
+            Request::TaskList => write!(f, "TaskList"),
+            Request::TaskCancel { id, from_session } => f
+                .debug_struct("TaskCancel")
+                .field("id", id)
+                .field("from_session", from_session)
+                .finish(),
+            Request::TaskDone {
+                id,
+                text,
+                failed,
+                from_session,
+            } => f
+                .debug_struct("TaskDone")
+                .field("id", id)
+                .field("text_chars", &text.chars().count())
+                .field("failed", failed)
+                .field("from_session", from_session)
+                .finish(),
             Request::Drain {
                 wait_s,
                 nudge_wait_s,
@@ -930,6 +985,16 @@ pub enum Response {
     MeshPeers(Vec<PeerView>),
     /// 对 [`Request::MeshSend`] 的回答。
     MeshSent(SendOutcome),
+    /// 对 [`Request::TaskSend`] 的回答：活已经记下了，`reach` 说对方收到没有。
+    TaskSent { task: TaskView, reach: TaskReach },
+    /// 对 [`Request::TaskCancel`] / [`Request::TaskDone`] 的回答。
+    Task(TaskView),
+    /// 对 [`Request::TaskList`] 的回答。`damaged` = 任务记录坏了、被挪到了
+    /// 这个文件，这份清单是从空的重新开始的。
+    Tasks {
+        tasks: Vec<TaskView>,
+        damaged: Option<String>,
+    },
     /// 对 [`Request::Drain`] / [`Request::DrainStatus`] 的回答。
     /// `active` = 有一场排空在进行（包括没有会话可等、正在落盘交接的那一段）；
     /// `false` = 没在排空 / 已被取消，CLI 据此知道被取消了——**不能**拿
@@ -994,6 +1059,99 @@ pub struct SessionBrief {
     /// 给人看的状态：忙 / 闲 / 等你回答 / 已停止（另有 出错了 / 不清楚）。
     pub state: String,
     pub dir: String,
+}
+
+/// 一件活做到哪一步。`Done` / `Failed` / `Cancelled` 是终点，到了就不再变。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskState {
+    /// 记下了，对方电脑还没确认收到。
+    Pending,
+    /// 对方电脑收下了，等会话空下来。
+    Queued,
+    /// 已经敲进会话。
+    Delivered,
+    Done,
+    Failed(TaskFail),
+    Cancelled,
+}
+
+impl TaskState {
+    pub fn is_final(&self) -> bool {
+        matches!(
+            self,
+            TaskState::Done | TaskState::Failed(_) | TaskState::Cancelled
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskFail {
+    /// 做活的会话自己说没做成，原因在结果里。
+    Reported,
+    /// 对方电脑没收下。
+    Refused(TaskRefusal),
+    /// 没交活，会话就关了。
+    SessionClosed,
+    /// 往会话里敲字没敲成。
+    TypeFailed,
+    /// 好几天都没送到对方电脑。
+    Expired,
+    /// 那台电脑已经不在组里。
+    PeerRemoved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskRefusal {
+    /// 没有这个会话；同名的不止一个时带着候选。
+    NoSuchSession(Vec<String>),
+    SessionStopped,
+    NotAgent,
+    Full,
+    NotSaved,
+    BadText,
+}
+
+/// 派活那一刻对方电脑收到没有。没收到的，活已经记下，后台会接着送。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskReach {
+    Yes,
+    Offline,
+    NoAnswer,
+}
+
+/// 给命令行看的一件活。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskView {
+    pub id: String,
+    /// `true` = 这台派出去的，`false` = 收到的。
+    pub sent: bool,
+    /// 对面的地址，比如 `Mac 2/#39`。
+    pub peer: String,
+    /// 本机这一头是几号会话；从终端派的没有。
+    pub session: Option<u32>,
+    pub state: TaskState,
+    pub body: String,
+    pub result: Option<String>,
+    /// unix 秒。
+    pub created_at: u64,
+    pub overdue: bool,
+}
+
+/// 正文和结果只报长度，理由同 `MeshSend`。
+impl std::fmt::Debug for TaskView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskView")
+            .field("id", &self.id)
+            .field("sent", &self.sent)
+            .field("peer", &self.peer)
+            .field("state", &self.state)
+            .field("body_chars", &self.body.chars().count())
+            .field(
+                "result_chars",
+                &self.result.as_ref().map(|r| r.chars().count()),
+            )
+            .finish()
+    }
 }
 
 /// 一条留言的下场。
@@ -1379,6 +1537,17 @@ pub enum MeshProblem {
     TooLong,
     /// 地址不是 `电脑名/会话名`。
     BadAddress(String),
+    /// 没有这个编号的活。
+    NoSuchTask(String),
+    /// 这件活不归敲命令的会话管。
+    TaskNotYours,
+    /// 还没送进会话，谈不上交。
+    TaskNotStarted,
+    /// 已经有结果或者取消了。
+    TaskClosed,
+    /// 这个会话派出去还没结束的活太多了。
+    TooManyTasks,
+    EmptyText,
     /// `dct join` 后面敲的不是 6 位数字（空格、`-` 已经去掉了）。
     BadInviteCode,
     /// 码不对、已过期或已被用掉：发邀请的那台已经把它作废了。
@@ -1812,6 +1981,23 @@ mod tests {
                 text: "t".into(),
                 from_session: Some(1),
             },
+            Request::TaskSend {
+                to: "pc/s".into(),
+                text: "t".into(),
+                timeout_s: 60,
+                from_session: Some(1),
+            },
+            Request::TaskList,
+            Request::TaskCancel {
+                id: "a1b2c3".into(),
+                from_session: None,
+            },
+            Request::TaskDone {
+                id: "a1b2c3".into(),
+                text: "t".into(),
+                failed: false,
+                from_session: Some(1),
+            },
             Request::Drain {
                 wait_s: 1,
                 nudge_wait_s: 2,
@@ -1836,8 +2022,8 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, shape.as_str()),
             (
-                31,
-                r#"["Hello","List",{"Create":{"dir":"d","profile":"p","remember":true}},{"Input":{"id":1,"text":"t"}},{"Submit":{"id":1,"text":"t"}},{"Screen":{"id":1}},{"Screens":{"ids":[1]}},{"Resize":{"id":1,"rows":2,"cols":3}},{"Stop":{"id":1}},{"Kill":{"id":1}},"Prune",{"Undo":{"id":1}},{"Diff":{"id":1}},{"Profiles":{"lang":"Zh"}},"Projects",{"SetSecret":{"profile":"p","value":"v"}},{"DeleteSecret":{"profile":"p"}},{"LastProfile":{"dir":"d"}},{"PinProject":{"dir":"d"}},{"UnpinProject":{"dir":"d"}},{"VerifySecret":{"profile":"p","value":"v"}},{"PairStart":{"profile":"p","opt_in_llm":true}},{"PairPoll":{"profile":"p","opt_in_llm":true}},{"PairCancel":{"profile":"p"}},{"Explanation":{"id":1}},{"Scroll":{"id":1,"by":{"Rows":3}}},{"Mouse":{"id":1,"event":{"col":10,"row":20,"kind":{"Press":0},"shift":false,"alt":false,"ctrl":false}}},"PhoneStatus",{"PhoneSetToken":{"token":"t"}},"PhoneUnpair","PhoneDisable",{"Key":{"id":1,"name":"Up"}},{"WebStrings":{"lang":"zh-CN"}},"WebStatus","WebEnable","WebDisable",{"LiveStart":{"ids":[1],"names":["n"]}},{"LiveRestage":{"ids":[1],"names":["n"]}},"LiveStop","LiveStatus",{"LivePublish":{"title":"t"}},"LiveUnpublish","LivePublishGrant","MeshStatus","MeshLogin",{"MeshJoin":{"code":"482913","name":"n"}},"MeshInvite","MeshInviteCancel",{"MeshRemove":{"name":"n"}},{"MeshRename":{"name":"n","new_name":"m"}},"MeshPeers",{"MeshSend":{"to":"pc/s","text":"t","from_session":1}},{"Drain":{"wait_s":1,"nudge_wait_s":2,"initiator":3,"now":true,"exe":"/x/dct"}},{"DrainStatus":{"renew":true}},"DrainCancel","Instance",{"RemoteCall":{"peer":"p","req":"List"}},{"RemoteControl":{"set":true}},{"Quota":{"lang":"Zh"}}]"#
+                32,
+                r#"["Hello","List",{"Create":{"dir":"d","profile":"p","remember":true}},{"Input":{"id":1,"text":"t"}},{"Submit":{"id":1,"text":"t"}},{"Screen":{"id":1}},{"Screens":{"ids":[1]}},{"Resize":{"id":1,"rows":2,"cols":3}},{"Stop":{"id":1}},{"Kill":{"id":1}},"Prune",{"Undo":{"id":1}},{"Diff":{"id":1}},{"Profiles":{"lang":"Zh"}},"Projects",{"SetSecret":{"profile":"p","value":"v"}},{"DeleteSecret":{"profile":"p"}},{"LastProfile":{"dir":"d"}},{"PinProject":{"dir":"d"}},{"UnpinProject":{"dir":"d"}},{"VerifySecret":{"profile":"p","value":"v"}},{"PairStart":{"profile":"p","opt_in_llm":true}},{"PairPoll":{"profile":"p","opt_in_llm":true}},{"PairCancel":{"profile":"p"}},{"Explanation":{"id":1}},{"Scroll":{"id":1,"by":{"Rows":3}}},{"Mouse":{"id":1,"event":{"col":10,"row":20,"kind":{"Press":0},"shift":false,"alt":false,"ctrl":false}}},"PhoneStatus",{"PhoneSetToken":{"token":"t"}},"PhoneUnpair","PhoneDisable",{"Key":{"id":1,"name":"Up"}},{"WebStrings":{"lang":"zh-CN"}},"WebStatus","WebEnable","WebDisable",{"LiveStart":{"ids":[1],"names":["n"]}},{"LiveRestage":{"ids":[1],"names":["n"]}},"LiveStop","LiveStatus",{"LivePublish":{"title":"t"}},"LiveUnpublish","LivePublishGrant","MeshStatus","MeshLogin",{"MeshJoin":{"code":"482913","name":"n"}},"MeshInvite","MeshInviteCancel",{"MeshRemove":{"name":"n"}},{"MeshRename":{"name":"n","new_name":"m"}},"MeshPeers",{"MeshSend":{"to":"pc/s","text":"t","from_session":1}},{"TaskSend":{"to":"pc/s","text":"t","timeout_s":60,"from_session":1}},"TaskList",{"TaskCancel":{"id":"a1b2c3","from_session":null}},{"TaskDone":{"id":"a1b2c3","text":"t","failed":false,"from_session":1}},{"Drain":{"wait_s":1,"nudge_wait_s":2,"initiator":3,"now":true,"exe":"/x/dct"}},{"DrainStatus":{"renew":true}},"DrainCancel","Instance",{"RemoteCall":{"peer":"p","req":"List"}},{"RemoteControl":{"set":true}},{"Quota":{"lang":"Zh"}}]"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
         );
@@ -1853,7 +2039,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&r).unwrap().as_str()),
             (
-                31,
+                32,
                 r#"[{"DrainCancelled":{"told":[2,5]}},{"Instance":{"id":7}}]"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -1893,7 +2079,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&r).unwrap().as_str()),
             (
-                31,
+                32,
                 r#"{"DrainProgress":{"progress":{"waiting":[2],"remaining_s":9,"nudged":true},"done":false,"active":true}}"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -1918,7 +2104,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, json.as_str()),
             (
-                31,
+                32,
                 r#"{"Done":{"anthropic_ready":true,"openai_ready":true,"llm_written":true}}"#
             ),
             "PairTick 的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -2034,7 +2220,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, shape.as_str()),
             (
-                31,
+                32,
                 r#"{"id":1,"profile":"claude","dir":"/d","state":"Idle","activity":"a","is_agent":true,"tag":"","last_active_ms":0}"#
             ),
             "会话信息的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -2137,7 +2323,7 @@ mod tests {
         let r = Response::Error(ErrorCode::LiveRelayNotConfigured);
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&r).unwrap().as_str()),
-            (31, r#"{"Error":"LiveRelayNotConfigured"}"#),
+            (32, r#"{"Error":"LiveRelayNotConfigured"}"#),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里和 server.mjs 一起更新。"
         );
     }
@@ -2153,7 +2339,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&r).unwrap().as_str()),
             (
-                31,
+                32,
                 r#"{"Error":{"SessionEnded":{"id":3,"how":"ExitedOnItsOwn"}}}"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -2173,7 +2359,7 @@ mod tests {
         let s = serde_json::to_string(&r).unwrap();
         assert_eq!(
             (PROTOCOL_VERSION, s.as_str()),
-            (31, r#"{"Projects":{"recent":["/a"],"pinned":["/b"]}}"#),
+            (32, r#"{"Projects":{"recent":["/a"],"pinned":["/b"]}}"#),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
         );
     }
@@ -2250,7 +2436,7 @@ mod tests {
                 shape(&LivePublic::Listed { title: "课".into() })
             ),
             (
-                31,
+                32,
                 r#""Private""#.to_string(),
                 r#"{"Listed":{"title":"课"}}"#.to_string()
             )
@@ -2302,10 +2488,50 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, sent[0].as_str(), sent[1].as_str(), peers.as_str()),
             (
-                31,
+                32,
                 r#"{"MeshSent":"Delivered"}"#,
                 r##"{"MeshSent":{"NoSuchSession":["#3 a（b）"]}}"##,
                 r#"{"MeshPeers":[{"name":"A","online":true,"os":"macos","sessions":[{"name":"s","state":"闲","dir":"/d"}],"tentacles":["cam"],"load":{"machine":{"arch":"aarch64","cores":20,"mem_total_mb":100,"mem_free_percent":68,"load_percent":null,"gpu":{"name":"g","busy_percent":null}},"projects":["/d"],"agents":["claude"]}}]}"#
+            ),
+            "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
+        );
+    }
+
+    #[test]
+    fn the_task_shapes_are_pinned() {
+        let view = TaskView {
+            id: "a1b2c3".into(),
+            sent: true,
+            peer: "A/#1".into(),
+            session: Some(2),
+            state: TaskState::Failed(TaskFail::Refused(TaskRefusal::Full)),
+            body: "b".into(),
+            result: None,
+            created_at: 5,
+            overdue: false,
+        };
+        let v = r#"{"id":"a1b2c3","sent":true,"peer":"A/#1","session":2,"state":{"Failed":{"Refused":"Full"}},"body":"b","result":null,"created_at":5,"overdue":false}"#;
+        let got = [
+            Response::TaskSent {
+                task: view.clone(),
+                reach: TaskReach::Offline,
+            },
+            Response::Task(view.clone()),
+            Response::Tasks {
+                tasks: vec![view],
+                damaged: None,
+            },
+        ]
+        .map(|r| serde_json::to_string(&r).unwrap());
+        assert_eq!(
+            (PROTOCOL_VERSION, got),
+            (
+                32,
+                [
+                    format!(r#"{{"TaskSent":{{"task":{v},"reach":"Offline"}}}}"#),
+                    format!(r#"{{"Task":{v}}}"#),
+                    format!(r#"{{"Tasks":{{"tasks":[{v}],"damaged":null}}}}"#),
+                ]
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
         );
@@ -2341,7 +2567,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL_VERSION, serde_json::to_string(&v).unwrap().as_str()),
             (
-                31,
+                32,
                 r#"{"Mesh":{"logged_in":true,"name":"A","endpoint":"c-a","in_group":true,"members":[{"name":"A","endpoint":"c-a","online":true,"is_me":true}],"messages":{"7":2},"invite":{"id":3,"code":"012345","expires_at":1800000600},"invite_note":{"id":2,"outcome":{"Joined":{"name":"公司电脑"}}}}}"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
@@ -2388,6 +2614,44 @@ mod tests {
         };
         let d = format!("{r:?}");
         assert!(!d.contains("机密") && d.contains("text_chars: 4"), "{d}");
+    }
+
+    #[test]
+    fn task_requests_and_views_do_not_print_their_text() {
+        let view = TaskView {
+            id: "a1b2c3".into(),
+            sent: true,
+            peer: "A/#1".into(),
+            session: None,
+            state: TaskState::Done,
+            body: "机密内容".into(),
+            result: Some("机密结果".into()),
+            created_at: 0,
+            overdue: false,
+        };
+        for d in [
+            format!(
+                "{:?}",
+                Request::TaskSend {
+                    to: "A/b".into(),
+                    text: "机密内容".into(),
+                    timeout_s: 60,
+                    from_session: None,
+                }
+            ),
+            format!(
+                "{:?}",
+                Request::TaskDone {
+                    id: "a1b2c3".into(),
+                    text: "机密内容".into(),
+                    failed: false,
+                    from_session: None,
+                }
+            ),
+            format!("{view:?}"),
+        ] {
+            assert!(!d.contains("机密") && d.contains("_chars: 4"), "{d}");
+        }
     }
 
     /// 凭证能当一次公开，不许在任何日志里原样出现。

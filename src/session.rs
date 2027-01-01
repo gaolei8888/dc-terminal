@@ -6278,11 +6278,13 @@ mod tests {
         assert!(zh.contains("dct send \"Mac 2/#编号\" \"内容\""), "{zh}");
         assert!(zh.contains("dct ps") && zh.contains("dct peers"), "{zh}");
         assert!(zh.contains("「[来自 …」"), "{zh}");
-        assert_eq!(zh.lines().count(), 6, "{zh}");
+        assert!(zh.contains("dct task \"Mac 2/#编号\"") && zh.contains("dct done"), "{zh}");
+        assert_eq!(zh.lines().count(), 7, "{zh}");
         assert!(en.contains("session 7") && en.contains("\"Mac 2\""), "{en}");
         assert!(en.contains("dct send \"Mac 2/#<number>\""), "{en}");
         assert!(en.contains("[来自 …"), "留言标记两种语言都一样：{en}");
-        assert_eq!(en.lines().count(), 6, "{en}");
+        assert!(en.contains("dct task \"Mac 2/#<number>\"") && en.contains("dct done"), "{en}");
+        assert_eq!(en.lines().count(), 7, "{en}");
         assert_ne!(zh, en);
     }
 

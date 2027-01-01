@@ -28,7 +28,8 @@
 //!
 //! 1. B 用 A 的邀请码进了 A 的组，A 那边记下「电脑B 已加入」、码作废；
 //! 2. B 的智能体会话里出现 `[来自 电脑A/终端 的留言 #xxxx]` 和正文；
-//! 3. 中转进程的全部输出里找不到留言正文。
+//! 3. A 派一件活给 B：敲进 B 的会话，B 交活，结果敲回 A 派活的那个会话；
+//! 4. 中转进程的全部输出里找不到留言、任务、结果的正文。
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -39,7 +40,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use dct::client::Client;
-use dct::proto::{MeshView, Request, Response, SendOutcome};
+use dct::proto::{MeshView, Request, Response, SendOutcome, TaskReach, TaskState};
 
 mod common;
 
@@ -279,11 +280,15 @@ impl Machine {
         .unwrap();
         // 智能体替身。
         let sh = common::posix_tool("sh");
+        // 写全路径：Windows 上直接起的 `sh` 不一定有 `/usr/bin` 在 PATH 里，找不到
+        // `cat` 会话就当场退出了。
+        let cat = common::posix_tool("cat").replace('\\', "/");
         std::fs::write(
             profiles.join("e2e-agent.toml"),
             format!(
-                "name = \"e2e-agent\"\ncommand = [{}, \"-c\", \"echo E2E-READY; exec cat\"]\nis_agent = true\nidle_pattern = \"E2E-READY\"\n",
-                toml_str(&sh)
+                "name = \"e2e-agent\"\ncommand = [{}, \"-c\", {}]\nis_agent = true\nidle_pattern = \"E2E-READY\"\n",
+                toml_str(&sh),
+                toml_str(&format!("echo E2E-READY; exec '{cat}'"))
             ),
         )
         .unwrap();
@@ -495,6 +500,74 @@ fn two_computers_join_and_leave_a_message_over_a_real_relay() {
             (v.messages.get(&sid) == Some(&1)).then_some(())
         },
     );
+
+    // ---- 派活：A 的会话派给 B 的会话，结果送回来 ----
+    let repo_a = a.h.git_repo("asker");
+    let asker = match a.call(Request::Create {
+        dir: repo_a.display().to_string(),
+        profile: "e2e-agent".into(),
+        remember: false,
+    }) {
+        Response::Created { id } => id,
+        other => panic!("预期 Created，实际 {other:?}"),
+    };
+    let _ = a.call(Request::Resize {
+        id: asker,
+        rows: 30,
+        cols: 160,
+    });
+    wait_until("A 的智能体就绪", Duration::from_secs(15), || {
+        a.screen(asker).contains("E2E-READY").then_some(())
+    });
+    let task = match a.call(Request::TaskSend {
+        to: format!("电脑B/#{sid}"),
+        text: "e2e-canary-task 数一下文件".into(),
+        timeout_s: 600,
+        from_session: Some(asker),
+    }) {
+        Response::TaskSent { task, reach } => {
+            assert_eq!(reach, TaskReach::Yes, "{task:?}");
+            task
+        }
+        other => panic!("预期 TaskSent，实际 {other:?}"),
+    };
+    let head = format!("[来自 电脑A/#{asker} 的任务 #{}]", task.id);
+    wait_until("任务出现在 B 的会话里", Duration::from_secs(30), || {
+        let s = b.screen(sid);
+        (s.contains(&head) && s.contains("e2e-canary-task")).then_some(())
+    });
+    // 交得比「已送达」记账早一步会被挡，跟真智能体一样再交一次。
+    wait_until("B 交活", Duration::from_secs(10), || {
+        match b.call(Request::TaskDone {
+            id: task.id.clone(),
+            text: "e2e-canary-result 一共 3 个".into(),
+            failed: false,
+            from_session: Some(sid),
+        }) {
+            Response::Task(t) => {
+                assert_eq!(t.state, TaskState::Done);
+                Some(())
+            }
+            Response::Error(dct::proto::ErrorCode::Mesh(
+                dct::proto::MeshProblem::TaskNotStarted,
+            )) => None,
+            other => panic!("交活失败：{other:?}"),
+        }
+    });
+    let back = format!("[来自 电脑B/#{sid} 的任务结果 #{}", task.id);
+    wait_until("结果回到 A 的会话", Duration::from_secs(30), || {
+        let s = a.screen(asker);
+        (s.contains(&back) && s.contains("e2e-canary-result")).then_some(())
+    });
+    match a.call(Request::TaskList) {
+        Response::Tasks { tasks, .. } => {
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].state, TaskState::Done);
+        }
+        other => panic!("预期 Tasks，实际 {other:?}"),
+    }
+    println!("A 的会话屏幕：\n{}", a.screen(asker));
+    let _ = a.call(Request::Kill { id: asker });
 
     // ---- 中转看不到原文 ----
     sleep(Duration::from_millis(300));

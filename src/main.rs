@@ -76,6 +76,14 @@ dct —— vibe coding 终端
   dct send <电脑名>/<会话名> \"<内容>\"
                    给另一台电脑上的会话留一句话；会话名也可以写 #编号。
                    那边空着就马上敲进去，忙就排队
+  dct task <电脑名>/<会话名> \"<要做的事>\" [--timeout 2h]
+                   把一件事派给一个会话，跟到有结果为止：对方不在线就存着、上线再送，
+                   做完结果自动送回来。没写正文就从标准输入读
+  dct task list    派出去的、收到的活，各做到哪一步
+  dct task show <编号>    看一件活的全文和结果
+  dct task cancel <编号>  不用做了
+  dct done <编号> \"<结果>\"           做完了，把结果交回去（在接活的会话里敲）
+  dct done <编号> --failed \"<原因>\"  做不了
   dct peers remove <电脑名>           把一台电脑移出组
   dct peers rename <电脑名> <新名字>  给组里一台电脑改名（这台自己也行）
   dct board login|logout|status     看板（board.metaclue.net）：有人点名本机的会话就送进去
@@ -220,7 +228,8 @@ fn main() -> Result<()> {
         // 多电脑。真正的事都在守护进程里做，这里只把话说给人听。
         // 看板：登录、状态、替会话发帖。
         Some("board") => std::process::exit(dct::board::cli::run(&args[1..])),
-        Some("login") | Some("invite") | Some("join") | Some("peers") | Some("send") => {
+        Some("login") | Some("invite") | Some("join") | Some("peers") | Some("send")
+        | Some("task") | Some("done") => {
             std::process::exit(dct::mesh::cli::run(&args))
         }
         Some("--help") | Some("-h") => {
