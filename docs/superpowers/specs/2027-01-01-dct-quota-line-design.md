@@ -36,7 +36,7 @@
 3. `http`：带这一家自己的密钥发 GET，按 TOML 里的 JSON 路径取数。
    - DeepSeek `https://api.deepseek.com/user/balance`，Kimi `https://api.moonshot.cn/v1/users/me/balance`：
      字段名以官方文档为准，实现时查，不猜。
-   - DC 网关：看 `/Users/lei/work/dc/dc_llm/admin-proxy/app/routes_public.py` 的 `/v1/key`（budget、credit_balance）。
+   - DC 网关：看 `dc_llm/admin-proxy/app/routes_public.py` 的 `/v1/key`（budget、credit_balance）。
      没有上限就不写百分比。
    - GLM：没有官方文档，不接；`dct quota` 里写「查不到」。
    密钥只发给它自己的域名，只走 https，不跟随跳到别的域名的跳转，不进日志、不进报错。
