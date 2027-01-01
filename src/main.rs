@@ -14,6 +14,7 @@ dct —— vibe coding 终端
   dct              打开会话看板（守护进程没在跑就自动拉起）
   dct ps           列出后台在跑的会话
   dct status       看 dct 在不在运行、有几个会话在忙；加 --json 给别的程序读
+  dct quota        看各家额度用了多少、什么时候重置、查不到的是为什么；加 --json 给别的程序读
   dct stop <会话号> 停掉某个会话，可以给多个
   dct stop --all   停掉全部会话
   dct kill <会话号> 强制杀掉，不给它收尾的时间；可以给多个
@@ -75,6 +76,16 @@ dct —— vibe coding 终端
   dct send <电脑名>/<会话名> \"<内容>\"
                    给另一台电脑上的会话留一句话；会话名也可以写 #编号。
                    那边空着就马上敲进去，忙就排队
+  dct task \"<要做的事>\" [-p 项目] [--on 电脑名] [--gpu] [--os macos|linux|windows] [--agent claude|codex]
+                   dct 挑一台合适的电脑，新开一个会话去做；都在忙就排队
+  dct task <电脑名>/<会话名> \"<要做的事>\" [--timeout 2h]
+                   把一件事派给一个会话，跟到有结果为止：对方不在线就存着、上线再送，
+                   做完结果自动送回来。没写正文就从标准输入读
+  dct tasks        派出去的、收到的活，各做到哪一步
+  dct task show <编号>    看一件活的全文和结果
+  dct task stop <编号>    不用做了；为它新开的会话会停掉
+  dct done <编号> \"<结果>\"           做完了，把结果交回去（在接活的会话里敲）
+  dct done <编号> --failed \"<原因>\"  做不了
   dct peers remove <电脑名>           把一台电脑移出组
   dct peers rename <电脑名> <新名字>  给组里一台电脑改名（这台自己也行）
   dct board login|logout|status     看板（board.metaclue.net）：有人点名本机的会话就送进去
@@ -87,7 +98,7 @@ dct —— vibe coding 终端
   dct --version    看装的是哪一版
   dct --help       看这段
 
-ps / status / stop / kill / prune 都不会拉起守护进程：问「有没有东西在跑」不该把
+ps / status / quota / stop / kill / prune 都不会拉起守护进程：问「有没有东西在跑」不该把
 「没有」变成「有」。restart 不在此列——它是一句祈使句，要的是「敲完之后
 后台跑着新的」。
 ";
@@ -135,6 +146,11 @@ fn main() -> Result<()> {
             };
             dct::cli::run_status(&socket_path(), cli_lang(), json)
         }
+        Some("quota") => {
+            std::process::exit(dct::quota::cli::run(&socket_path(), cli_lang(), &args[1..]))
+        }
+        // claude 刷新底栏时跑的（见 `quota::hook`）。不给用户敲，不进帮助。
+        Some("quota-hook") => std::process::exit(dct::quota::hook::run(&args[1..])),
         Some("stop") => {
             let target = dct::cli::parse_target_args(&args[1..], cli_lang(), "stop");
             let code = dct::cli::run_stop(&socket_path(), cli_lang(), target)?;
@@ -214,7 +230,8 @@ fn main() -> Result<()> {
         // 多电脑。真正的事都在守护进程里做，这里只把话说给人听。
         // 看板：登录、状态、替会话发帖。
         Some("board") => std::process::exit(dct::board::cli::run(&args[1..])),
-        Some("login") | Some("invite") | Some("join") | Some("peers") | Some("send") => {
+        Some("login") | Some("invite") | Some("join") | Some("peers") | Some("send")
+        | Some("task") | Some("tasks") | Some("done") => {
             std::process::exit(dct::mesh::cli::run(&args))
         }
         Some("--help") | Some("-h") => {

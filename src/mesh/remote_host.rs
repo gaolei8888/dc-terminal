@@ -136,7 +136,10 @@ impl Controller {
             me_name,
             accepted: Instant::now(),
         };
-        if is_view(&job.req) {
+        if is_probe(&job.req) {
+            // 派活的探问各有各的人在等，一条都不顶。
+            self.queue.push_back(job);
+        } else if is_view(&job.req) {
             // 积压时同一种「看」只留最新一条：旧画面没人要了。被顶掉的当场
             // 答「不可用」，对方的后台线程不用干等到超时，下一轮照取。
             // 只顶同一种（`Screens` 顶 `Screens`）：顶掉 `List` 会让对方把
@@ -176,6 +179,18 @@ impl Controller {
     }
 }
 
+fn is_probe(req: &Request) -> bool {
+    matches!(req, Request::TaskProbe { .. })
+}
+
+/// 同一台操作方电脑的两条线：派活的探问要等新读数，能有好几秒，单独走一条，
+/// 不让按键、画面排在它后面。同一个 `seq` 的重试总在同一条线上，去重照旧。
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Lane {
+    from: String,
+    probes: bool,
+}
+
 fn is_view(req: &Request) -> bool {
     remote::capability_of(req) == Some(Capability::View)
 }
@@ -191,7 +206,7 @@ fn is_stale(job: &Job, now: Instant) -> bool {
 
 #[derive(Default)]
 struct State {
-    controllers: HashMap<String, Controller>,
+    controllers: HashMap<Lane, Controller>,
     /// 按发件 endpoint：(名单上的名字, 最近一次「真在用」的时刻)。
     presence: HashMap<String, (String, Instant)>,
 }
@@ -250,27 +265,28 @@ impl RemoteHost {
             body: CallBody { seq, req },
         } = call;
         let from = msg.from.clone();
+        let lane = Lane { from: from.clone(), probes: is_probe(&req) };
         let spawn = {
             let mut st = self.shared.state();
             if remote::counts_as_presence(&req) {
                 st.presence
                     .insert(from.clone(), (from_name, Instant::now()));
             }
-            let c = st.controllers.entry(from.clone()).or_default();
+            let c = st.controllers.entry(lane.clone()).or_default();
             c.accept(seq, req, Waiter { env_seq, msg }, me_name);
             !std::mem::replace(&mut c.has_worker, true)
         };
         self.shared.wake.notify_all();
         if spawn {
             let shared = self.shared.clone();
-            let who = from.clone();
+            let who = lane.clone();
             let started = std::thread::Builder::new()
                 .name(format!("dct-remote-{from}"))
                 .spawn(move || work(shared, who));
             if started.is_err() {
                 // 线程起不来：标回「没有工作线程」，下一条调用再试着起。排着
                 // 的那几条对方会超时、用同一个 `seq` 重试。
-                if let Some(c) = self.shared.state().controllers.get_mut(&from) {
+                if let Some(c) = self.shared.state().controllers.get_mut(&lane) {
                     c.has_worker = false;
                 }
             }
@@ -334,13 +350,13 @@ enum Next {
     Run(Job),
 }
 
-/// 一台操作方电脑的工作线程：先发现成的答复，再按队列一条一条执行。
-fn work(shared: Arc<Shared>, from: String) {
+/// 一台操作方电脑一条线（[`Lane`]）的工作线程：先发现成的答复，再按队列一条一条执行。
+fn work(shared: Arc<Shared>, lane: Lane) {
     loop {
         let next = {
             let mut st = shared.state();
             loop {
-                let c = st.controllers.entry(from.clone()).or_default();
+                let c = st.controllers.entry(lane.clone()).or_default();
                 if let Some((w, body)) = c.answers.pop_front() {
                     break Next::Send(w, body);
                 }
@@ -366,7 +382,7 @@ fn work(shared: Arc<Shared>, from: String) {
                     .unwrap_or_else(|e| e.into_inner());
                 st = g;
                 if t.timed_out() {
-                    let c = st.controllers.entry(from.clone()).or_default();
+                    let c = st.controllers.entry(lane.clone()).or_default();
                     if c.answers.is_empty() && c.queue.is_empty() {
                         c.has_worker = false;
                         return;
@@ -385,7 +401,7 @@ fn work(shared: Arc<Shared>, from: String) {
             }) => {
                 // 执行半路 panic 不能把这条线带走：`has_worker` 还标着，线一死
                 // 这台操作方电脑就再也没人服务了。
-                let resp = catch_unwind(AssertUnwindSafe(|| shared.inbox.remote_call(&from, req)))
+                let resp = catch_unwind(AssertUnwindSafe(|| shared.inbox.remote_call(&lane.from, req)))
                     .unwrap_or_else(|_| {
                         Response::Error(ErrorCode::RemoteUnavailable {
                             peer: me_name.clone(),
@@ -395,7 +411,7 @@ fn work(shared: Arc<Shared>, from: String) {
                 let body = fit(seq, resp, &me_name, |b| shared.fits(probe, b));
                 let late = {
                     let mut st = shared.state();
-                    let c = st.controllers.entry(from.clone()).or_default();
+                    let c = st.controllers.entry(lane.clone()).or_default();
                     let late = c.running.take().map(|(_, ws)| ws).unwrap_or_default();
                     c.remember(seq, body.clone());
                     late
@@ -1012,6 +1028,36 @@ mod tests {
         assert!(matches!(rec.answer(4).resp, Response::Screens { .. }));
     }
 
+    /// 派活的探问能等好几秒：不顶掉彼此（同一个项目的也不），也不让画面、按键等它。
+    #[test]
+    fn probes_neither_replace_each_other_nor_delay_remote_control() {
+        let (host, inbox, rec) = bare();
+        let (held, release) =
+            (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (h, r) = (held.clone(), release.clone());
+        *inbox.on_remote.lock().unwrap() = Some(Arc::new(move |req: &Request| {
+            while matches!(req, Request::TaskProbe { .. }) && !r.load(Ordering::SeqCst) {
+                h.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }));
+        let probe = |p: &str| Request::TaskProbe { project: p.into() };
+        host.submit(call(1, probe("a")));
+        wait_until(|| held.load(Ordering::SeqCst));
+        for (seq, p) in [(2, "b"), (3, "a"), (4, "a")] {
+            host.submit(call(seq, probe(p)));
+        }
+        host.submit(call(5, Request::Key { id: 7, name: "Enter".into() }));
+        host.submit(call(6, Request::Screens { ids: vec![7] }));
+        wait_until(|| inbox.remote_calls().len() == 2);
+        release.store(true, Ordering::SeqCst);
+        rec.wait_for(6);
+        for seq in 1..=4 {
+            let r = rec.answer(seq).resp;
+            assert!(matches!(r, Response::TaskOffer(_)), "{seq}：{r:?}");
+        }
+    }
+
     #[test]
     fn presence_counts_watching_and_typing_not_listing() {
         let (host, _inbox, rec) = bare();
@@ -1152,7 +1198,7 @@ mod tests {
         // 2、3 号排进来已经超过操作方的放弃时间；4 号是刚排上的。
         {
             let mut st = host.shared.state();
-            let c = st.controllers.get_mut("c-a").unwrap();
+            let c = st.controllers.get_mut(&Lane { from: "c-a".into(), probes: false }).unwrap();
             let old = Instant::now()
                 .checked_sub(STALE_AFTER + Duration::from_secs(1))
                 .expect("开机够久");

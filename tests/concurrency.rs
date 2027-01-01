@@ -13,6 +13,8 @@ mod common;
 // claude 可执行文件拉起来），能收输入、不会自己退出。
 fn fake_agent() -> Profile {
     Profile {
+        ready_pattern: None,
+        login_check: vec![],
         name: "concurrency-fake".into(),
         command: vec![common::posix_tool("cat")],
         is_agent: true,
@@ -35,6 +37,7 @@ fn fake_agent() -> Profile {
         conversation_file: Default::default(),
         conversation_file_key: Default::default(),
         note_args: Default::default(),
+        quota: None,
         pairable: false,
         backend_only: false,
     }

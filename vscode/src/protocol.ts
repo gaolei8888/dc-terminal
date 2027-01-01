@@ -1,7 +1,7 @@
 // dct 守护进程的 JSON-lines 协议（src/proto.rs、session.rs、pty.rs、git.rs 的 TS 镜像）。
 // serde 外部标签：单元变体是裸字符串，其余是 {变体名: 内容}。
 
-export const PROTOCOL_VERSION = 30;
+export const PROTOCOL_VERSION = 32;
 
 export type SessionState = "Working" | "Asking" | "Idle" | "Stopped" | "Failed" | "Unknown";
 
@@ -108,6 +108,8 @@ export interface PeerLoad {
   machine: MachineLoad;
   projects: string[];
   agents: string[];
+  /** 这些数字是几秒前读的；没有 = 那台的 dct 旧。 */
+  age_s?: number | null;
 }
 
 /** `src/sys/load.rs` `MachineLoad`。 */
@@ -139,6 +141,35 @@ export interface MeshView {
   [extra: string]: unknown;
 }
 
+/** `src/quota/mod.rs` `Window`。 */
+export interface QuotaWindow {
+  id: string;
+  minutes: number | null;
+  /** 已经用掉的百分比。 */
+  used: number;
+  /** unix 秒；来源没给就是 `null`。 */
+  resets_at: number | null;
+  read_at: number;
+}
+
+/** `src/quota/mod.rs` `QuotaItem`。 */
+export interface QuotaItem {
+  /** `null` = 本机。 */
+  machine: string | null;
+  profile: string;
+  label: string;
+  windows: QuotaWindow[];
+  /** `micros` 是百万分之一块。 */
+  balances: { micros: number; currency: string; read_at: number }[];
+  problem: unknown;
+}
+
+/** `src/quota/mod.rs` `QuotaView`。 */
+export interface QuotaView {
+  items: QuotaItem[];
+  notices: { id: number; at: number; profile: string; label: string; window: QuotaWindow }[];
+}
+
 export type Request =
   | "Hello"
   | "MeshStatus"
@@ -148,6 +179,7 @@ export type Request =
   | "Instance"
   | "Projects"
   | { Profiles: { lang: "Zh" | "En" } }
+  | { Quota: { lang: "Zh" | "En" } }
   | { Create: { dir: string; profile: string; remember: boolean } }
   | { Input: { id: number; text: string } }
   | { Screen: { id: number } }
@@ -172,6 +204,7 @@ export type Response =
   | { Mesh: MeshView }
   | { MeshPeers: PeerView[] }
   | { MeshSent: SendOutcome }
+  | { Quota: QuotaView }
   | "Ok"
   | { Error: ErrorCode };
 

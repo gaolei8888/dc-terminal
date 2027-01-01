@@ -20,6 +20,7 @@ const SIGN_KEY: &str = "sign.key";
 const KX_KEY: &str = "kx.key";
 const NAME: &str = "name";
 const ROSTER: &str = "roster.json";
+const TASKS: &str = "tasks.json";
 const REMOTE_CONTROL: &str = "remote_control.json";
 const KEYS_LOCK: &str = ".keys.lock";
 
@@ -168,6 +169,47 @@ impl Store {
         write_atomic(&self.dir.join(ROSTER), &bytes)
     }
 
+    /// 派活的记录。坏了的那份**不覆盖**：挪到旁边留着，从空的重新开始，第二个
+    /// 返回值是它挪去了哪。读不了（不是坏了）就报错，别把好好的记录当空的。
+    pub fn load_tasks(&self) -> Result<(super::task::Book, Option<PathBuf>)> {
+        let path = self.dir.join(TASKS);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(e) => return Err(e).with_context(|| format!("读不了 {}", path.display())),
+        };
+        // 更新的 dct 写的：不是坏了，原样留着，等用户升级。
+        let version = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("version")?.as_u64())
+            .unwrap_or(0);
+        anyhow::ensure!(
+            version <= super::task::BOOK_VERSION.into(),
+            "{} 是更新的 dct 写的",
+            path.display()
+        );
+        if let Ok(b) = serde_json::from_slice(&bytes) {
+            return Ok((b, None));
+        }
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let aside = self.dir.join(format!("{TASKS}.bad-{secs}"));
+        std::fs::rename(&path, &aside)
+            .with_context(|| format!("挪不开坏了的 {}", path.display()))?;
+        Ok((Default::default(), Some(aside)))
+    }
+
+    pub fn tasks_path(&self) -> PathBuf {
+        self.dir.join(TASKS)
+    }
+
+    pub fn save_tasks(&self, b: &super::task::Book) -> Result<()> {
+        self.ensure_dir()?;
+        write_atomic(&self.dir.join(TASKS), &serde_json::to_vec(b)?)
+    }
+
     /// 允许不允许组里其他电脑操作这台。缺文件、读不了、解析不了一律当关：
     /// 门的默认状态必须是关着，出了岔子也不能变成开着。
     pub fn remote_control(&self) -> bool {
@@ -272,7 +314,7 @@ fn read_seed(path: &Path) -> Result<[u8; 32]> {
 /// 写到旁边的临时文件、落盘、再 rename 到正式位置。rename 在同一个目录里是
 /// 原子的（Windows 上 std 用的是 `MoveFileExW(REPLACE_EXISTING)`，
 /// `create_private` 那边已经给全了共享位，见它的注释）。
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write as _;
     let tmp = tmp_path(path);
     let write = || -> std::io::Result<()> {

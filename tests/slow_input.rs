@@ -46,6 +46,8 @@ fn big_repo(files: usize) -> tempfile::TempDir {
 
 fn fake_agent() -> Profile {
     Profile {
+        ready_pattern: None,
+        login_check: vec![],
         name: "fake".into(),
         command: vec![common::posix_tool("cat")],
         is_agent: true,
@@ -68,6 +70,7 @@ fn fake_agent() -> Profile {
         conversation_file: Default::default(),
         conversation_file_key: Default::default(),
         note_args: Default::default(),
+        quota: None,
         pairable: false,
         backend_only: false,
     }

@@ -52,8 +52,17 @@ pub fn marker(from_machine: &str, from_session: &str, id: &str, body: &str) -> S
     // 名字，这里是第二道——敲进会话的是标记行，一个 Esc 就能打断智能体。
     let strip = |s: &str| clean_name(s).replace(['[', ']'], "");
     let short: String = id.chars().take(4).collect();
-    let body: Vec<String> = body
-        .split('\n')
+    format!(
+        "{MARKER_HEAD} {}/{} 的留言 #{short}]\n{}",
+        strip(from_machine),
+        strip(from_session),
+        guard_body(body)
+    )
+}
+
+/// 正文里看着像标记的行垫一个空格，冒不了标记。
+pub(super) fn guard_body(body: &str) -> String {
+    body.split('\n')
         .map(|l| {
             if looks_like_marker(l) {
                 format!(" {l}")
@@ -61,24 +70,19 @@ pub fn marker(from_machine: &str, from_session: &str, id: &str, body: &str) -> S
                 l.to_string()
             }
         })
-        .collect();
-    format!(
-        "{MARKER_HEAD} {}/{} 的留言 #{short}]\n{}",
-        strip(from_machine),
-        strip(from_session),
-        body.join("\n")
-    )
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 标记行的开头。
-const MARKER_HEAD: &str = "[来自";
+pub(super) const MARKER_HEAD: &str = "[来自";
 
 /// 这一行看上去是不是以标记打头。**先去掉行首的空白和看不见的格式字符**
 /// 再比：`\u{200B}[来自 …` 在屏幕上跟顶格的 `[来自 …` 一模一样，只比原始
 /// 字节的话它就漏过去了。本来就缩进了的行也照样垫一格——多一个空格无害。
 fn looks_like_marker(line: &str) -> bool {
-    line.trim_start_matches(|c: char| c.is_whitespace() || is_format_char(c))
-        .starts_with(MARKER_HEAD)
+    let line = line.trim_start_matches(|c: char| c.is_whitespace() || is_format_char(c));
+    line.starts_with(MARKER_HEAD) || line.starts_with(super::task::NOTICE_HEAD)
 }
 
 /// Unicode 的 `Cf`（格式字符）。规则跟名单里的名字共用一份（`dct_mesh`）。
@@ -105,7 +109,7 @@ pub fn clean_body(text: &str) -> Result<String, TooLong> {
 
 /// 别的电脑送来、要印到终端上的一小段字：去掉控制字符和转义序列，截到
 /// `cap` 个字。
-fn clean_text(s: &str, cap: usize) -> String {
+pub(super) fn clean_text(s: &str, cap: usize) -> String {
     let s: String = crate::session::sanitize(s).chars().take(cap).collect();
     s.trim().to_string()
 }
@@ -122,7 +126,7 @@ pub(crate) fn clean_name(s: &str) -> String {
 }
 
 /// 标记里的发件会话名：对方给的，洗干净、截短，空了就是「终端」。
-fn clean_label(s: &str) -> String {
+pub(super) fn clean_label(s: &str) -> String {
     let s = clean_text(s, MAX_LABEL_CHARS);
     if s.is_empty() {
         FROM_TERMINAL.to_string()
@@ -336,6 +340,51 @@ pub trait Inbox: Send + Sync {
     fn draining(&self) -> bool {
         false
     }
+    /// 刚起来、上次的会话还没接完：这时候名册不全，不能据此说哪个会话没了。
+    fn settling(&self) -> bool {
+        false
+    }
+    /// 「这个项目你现在能接吗」，数字现读。**会等几秒，不能在 `Mesh` 锁里调。**
+    fn offer(&self, project: &str) -> super::task::choose::Offer {
+        let _ = project;
+        Default::default()
+    }
+    /// 有没有叫这个名字的项目。**在 `Mesh` 锁里调：只看名单，不碰磁盘。**
+    fn knows_project(&self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
+    /// 名字对得上、而且文件夹还在的项目。要看磁盘（断了的网络盘能卡很久），
+    /// **不能在 `Mesh` 锁里调**。
+    fn find_project(&self, name: &str) -> Option<PathBuf> {
+        let _ = name;
+        None
+    }
+    /// 给派来的活新开一个会话，`key` 跟着会话走（重启也在）。慢，同上。
+    fn open_session(&self, dir: &Path, agent: &str, key: &str) -> Result<u32, String> {
+        let _ = (dir, agent, key);
+        Err("not supported".into())
+    }
+    /// 为派来的活开的会话：`(编号, key)`。
+    fn task_sessions(&self) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+    /// 刚开的会话，输入框看得见了、能替人打字了。
+    fn at_input(&self, id: u32) -> bool {
+        let _ = id;
+        false
+    }
+    fn stop_session(&self, id: u32) {
+        let _ = id;
+    }
+    /// 这个会话的任务已经结束了：用户接着用它的话，平常的通知该恢复。每一拍都会说。
+    fn task_over(&self, id: u32) {
+        let _ = id;
+    }
+    /// dct 说给 agent、说给用户的话用哪种语言。
+    fn lang(&self) -> crate::i18n::Lang {
+        crate::i18n::Lang::Zh
+    }
     /// 执行组里另一台电脑（`from` 是它的 endpoint）发来的一条远程调用。
     /// 实现方先过 `remote::allowed`，再交给守护进程的 `handle`
     /// （`Origin::Remote`）。在 `remote_host` 的工作线程上调，**不攥着
@@ -396,6 +445,10 @@ impl Inbox for LocalInbox {
 
     fn draining(&self) -> bool {
         self.mgr.is_draining()
+    }
+
+    fn settling(&self) -> bool {
+        self.mgr.is_restoring() || self.mgr.is_resume_watching()
     }
 
     fn tentacles(&self) -> Vec<String> {
@@ -587,7 +640,7 @@ impl Mesh {
         out
     }
 
-    fn is_member(&self, endpoint: &str) -> bool {
+    pub(super) fn is_member(&self, endpoint: &str) -> bool {
         self.roster
             .as_ref()
             .is_some_and(|r| r.roster.member(endpoint).is_some())
@@ -722,20 +775,32 @@ fn peer_view(name: String, online: bool, status: Option<StatusBody>) -> PeerView
     }
 }
 
-/// 别的电脑报的负载：字洗掉控制字符、截短，清单限条数，百分比封顶。
-/// `load_percent` 不封：排队的进程比核多时它本来就超过 100。
-fn clean_load(mut l: PeerLoad) -> PeerLoad {
-    let word = |s: &str, cap: usize| -> String { clean_name(s).chars().take(cap).collect() };
-    let list = |v: Vec<String>, cap: usize| -> Vec<String> {
-        v.iter().take(MAX_LOAD_LIST).map(|s| word(s, cap)).collect()
-    };
-    let m = &mut l.machine;
+/// 洗一个名字，截到 `cap` 个字。
+fn word(s: &str, cap: usize) -> String {
+    clean_name(s).chars().take(cap).collect()
+}
+
+/// 别的电脑报的 agent 名。
+pub(super) fn clean_agent(s: &str) -> String {
+    word(s, MAX_LABEL_CHARS)
+}
+
+pub(super) fn clean_machine(m: &mut crate::sys::load::MachineLoad) {
     m.arch = word(&m.arch, MAX_OS_CHARS);
     m.mem_free_percent = m.mem_free_percent.map(|p| p.min(100));
     if let Some(g) = &mut m.gpu {
         g.name = word(&g.name, MAX_LABEL_CHARS);
         g.busy_percent = g.busy_percent.map(|p| p.min(100));
     }
+}
+
+/// 别的电脑报的负载：字洗掉控制字符、截短，清单限条数，百分比封顶。
+/// `load_percent` 不封：排队的进程比核多时它本来就超过 100。
+fn clean_load(mut l: PeerLoad) -> PeerLoad {
+    let list = |v: Vec<String>, cap: usize| -> Vec<String> {
+        v.iter().take(MAX_LOAD_LIST).map(|s| word(s, cap)).collect()
+    };
+    clean_machine(&mut l.machine);
     l.projects = list(l.projects, MAX_PROJECT_CHARS);
     l.agents = list(l.agents, MAX_LABEL_CHARS);
     l
@@ -745,7 +810,42 @@ fn clean_load(mut l: PeerLoad) -> PeerLoad {
 ///
 /// 在线的每台并排问一句加密的 `StatusRequest`，最多等 3 秒；没回话的也算
 /// 不在线，只有名字。**问的时候不攥着锁。**
+///
+/// 答复从不等新读数（攥着锁），所以放久了的电脑头一回报的是很旧的一份，同时在
+/// 后台重读。看见旧的就隔一小会儿再问一轮；还旧就带着岁数显示。
 pub fn peers(mesh: &Mutex<Mesh>, net: &dyn Net) -> Result<Vec<PeerView>, MeshProblem> {
+    peers_twice(mesh, net, REASK_AFTER)
+}
+
+/// 两轮之间隔多久：够 `read_machine` 和查登录跑完。
+pub const REASK_AFTER: Duration = Duration::from_secs(2);
+
+fn peers_twice(
+    mesh: &Mutex<Mesh>,
+    net: &dyn Net,
+    wait: Duration,
+) -> Result<Vec<PeerView>, MeshProblem> {
+    let first = ask_peers(mesh, net)?;
+    let old = |p: &PeerView| {
+        let age = p.load.as_ref().and_then(|l| l.age_s);
+        age.is_some_and(|a| u64::from(a) > crate::sys::load::STALE_AFTER.as_secs())
+    };
+    if !first.iter().any(old) {
+        return Ok(first);
+    }
+    std::thread::sleep(wait);
+    let second = ask_peers(mesh, net)?;
+    // 第二轮没问到的，留着第一轮的。
+    Ok(second
+        .into_iter()
+        .map(|p| match first.iter().find(|f| f.name == p.name && f.online) {
+            Some(f) if !p.online => f.clone(),
+            _ => p,
+        })
+        .collect())
+}
+
+fn ask_peers(mesh: &Mutex<Mesh>, net: &dyn Net) -> Result<Vec<PeerView>, MeshProblem> {
     let online: HashSet<String> = net.peers().unwrap_or_default().into_iter().collect();
     let (members, mine, asks) = {
         let m = lock(mesh);
@@ -945,13 +1045,30 @@ pub mod testing {
         pub fail: Mutex<Option<Result<Typed, String>>>,
         /// 模拟「dct 正在准备重启」。
         pub draining: std::sync::atomic::AtomicBool,
+        /// 模拟「上次的会话还没接完」。
+        pub settling: std::sync::atomic::AtomicBool,
         /// 执行过的远程调用：`(发件 endpoint, 请求的 JSON)`，按执行顺序。
         pub remote_calls: Mutex<Vec<(String, String)>>,
         /// 执行远程调用那一刻先调它（测试在这里睡、在这里卡住工作线程）。
         pub on_remote: Mutex<Option<OnRemote>>,
         /// `Inbox::load` 回的东西。
         pub load: Mutex<Option<PeerLoad>>,
+        /// 项目文件夹。`find_project` / `offer` 从这里找。
+        pub projects: Mutex<Vec<String>>,
+        pub offer: Mutex<crate::mesh::task::choose::Offer>,
+        /// 为派来的活开的会话。测试里的会话一开出来就空闲。
+        pub tagged: Mutex<Vec<(u32, String)>>,
+        /// 输入框出来了的会话。
+        pub at_input: Mutex<HashSet<u32>>,
+        pub stopped: Mutex<Vec<u32>>,
+        pub over: Mutex<HashSet<u32>>,
+        /// 有值就由它答 `at_input`。
+        pub on_at_input: Mutex<Option<OnAtInput>>,
+        /// `find_project` 要看磁盘：测试在这里查锁放了没有。
+        pub on_find: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     }
+
+    type OnAtInput = Arc<dyn Fn(u32) -> bool + Send + Sync>;
 
     type OnRemote = Arc<dyn Fn(&crate::proto::Request) + Send + Sync>;
 
@@ -1026,6 +1143,65 @@ pub mod testing {
             self.draining.load(std::sync::atomic::Ordering::SeqCst)
         }
 
+        fn settling(&self) -> bool {
+            self.settling.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn offer(&self, project: &str) -> crate::mesh::task::choose::Offer {
+            use crate::mesh::task::{auto::busy_in, choose::Offer};
+            Offer {
+                has_project: self.find_project(project).is_some(),
+                project_busy: busy_in(&self.sessions(), project),
+                ..self.offer.lock().unwrap().clone()
+            }
+        }
+
+        fn knows_project(&self, name: &str) -> bool {
+            let all = self.projects.lock().unwrap();
+            all.iter().any(|d| crate::mesh::task::auto::project_of(d) == name)
+        }
+
+        fn find_project(&self, name: &str) -> Option<PathBuf> {
+            let f = self.on_find.lock().unwrap().clone();
+            if let Some(f) = f {
+                f();
+            }
+            let all = self.projects.lock().unwrap();
+            let hit = |d: &&String| crate::mesh::task::auto::project_of(d) == name;
+            all.iter().find(hit).map(PathBuf::from)
+        }
+
+        fn open_session(&self, dir: &Path, _: &str, key: &str) -> Result<u32, String> {
+            if let Some(Err(e)) = self.fail.lock().unwrap().clone() {
+                return Err(e);
+            }
+            let id = 100 + self.tagged.lock().unwrap().len() as u32;
+            self.add(id, "", &dir.to_string_lossy(), SessionState::Idle, true);
+            self.tagged.lock().unwrap().push((id, key.to_string()));
+            Ok(id)
+        }
+
+        fn task_sessions(&self) -> Vec<(u32, String)> {
+            self.tagged.lock().unwrap().clone()
+        }
+
+        fn at_input(&self, id: u32) -> bool {
+            let f = self.on_at_input.lock().unwrap().clone();
+            if let Some(f) = f {
+                return f(id);
+            }
+            self.at_input.lock().unwrap().contains(&id)
+        }
+
+        fn stop_session(&self, id: u32) {
+            self.stopped.lock().unwrap().push(id);
+            self.set_state(id, SessionState::Stopped);
+        }
+
+        fn task_over(&self, id: u32) {
+            self.over.lock().unwrap().insert(id);
+        }
+
         /// 不做授权判定（那是守护进程实现的事，在 `daemon` 里测）；只记账、
         /// 给几种请求回个像样的答复。
         fn remote_call(&self, from: &str, req: crate::proto::Request) -> crate::proto::Response {
@@ -1040,6 +1216,7 @@ pub mod testing {
                 .push((from.to_string(), serde_json::to_string(&req).unwrap()));
             match req {
                 Request::List => Response::Sessions(self.sessions()),
+                Request::TaskProbe { project } => Response::TaskOffer(self.offer(&project)),
                 Request::Screens { ids } => Response::Screens {
                     screens: ids
                         .into_iter()
@@ -2423,6 +2600,48 @@ mod tests {
         assert!(c.iter().all(|x| !x.chars().any(char::is_control)));
     }
 
+    /// 头一轮报的是一小时前的数：隔一下再问，第二轮的新数才算。
+    #[test]
+    fn an_old_reading_is_asked_for_again() {
+        let inbox = FakeInbox::new();
+        let aged = |free, age| PeerLoad {
+            machine: MachineLoad { mem_free_percent: Some(free), ..Default::default() },
+            age_s: Some(age),
+            ..Default::default()
+        };
+        *inbox.load.lock().unwrap() = Some(aged(90, 3600));
+        let ka = keys(1);
+        let mut m = Mesh::new(ka, "A".into(), None);
+        m.ensure_group().unwrap();
+        m.inbox = Some(inbox.clone());
+        let m = Mutex::new(m);
+        /// 第一轮问完之后，后台读到了新的。
+        struct Later(Arc<FakeInbox>, PeerLoad, std::sync::atomic::AtomicUsize);
+        impl Net for Later {
+            fn peers(&self) -> Result<Vec<String>, LinkError> {
+                if self.2.fetch_add(1, Ordering::SeqCst) == 1 {
+                    *self.0.load.lock().unwrap() = Some(self.1.clone());
+                }
+                Ok(vec![])
+            }
+            fn send(&self, _: &str, _: Vec<u8>) -> Result<(), LinkError> {
+                Ok(())
+            }
+            fn ask(&self, _: &str, _: Vec<u8>, _: Duration) -> Result<Vec<u8>, LinkError> {
+                Err(LinkError::Unreachable)
+            }
+            fn reply(&self, _: &str, _: u64, _: Vec<u8>) -> Result<(), LinkError> {
+                Ok(())
+            }
+        }
+        let net = Later(inbox, aged(20, 1), Default::default());
+        let free = |v: Vec<PeerView>| v[0].load.as_ref().unwrap().machine.mem_free_percent;
+        assert_eq!(free(peers_twice(&m, &net, Duration::ZERO).unwrap()), Some(20));
+        // 读数新的就只问一轮。
+        peers_twice(&m, &net, Duration::ZERO).unwrap();
+        assert_eq!(net.2.load(Ordering::SeqCst), 3);
+    }
+
     fn busy_load() -> PeerLoad {
         PeerLoad {
             machine: MachineLoad {
@@ -2438,6 +2657,7 @@ mod tests {
             },
             projects: vec!["/w/dc-terminal".into()],
             agents: vec!["claude".into()],
+            age_s: Some(3),
         }
     }
 

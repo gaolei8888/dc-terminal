@@ -367,6 +367,8 @@ pub struct Bridge {
     /// 这里，是接线的事**——这个字段和 `enqueue`/`queued` 这两个方法
     /// 只负责「进来一条、满了丢最旧的」这条规则本身，不管调用方是谁。
     outbound: Mutex<VecDeque<Event>>,
+    /// 派活的消息：现成的一句话，不属于本机哪个会话，所以不进映射表。
+    plain: Mutex<VecDeque<String>>,
     /// 推送消息 id -> 那条推送来自哪个会话（`RouteInput::map`）。**只有
     /// 只关涉一个会话的推送才会进这张表**——`route()` 的规则 1 只认识
     /// `u32`（单个会话）。一次合并了好几件事的推送走的是下面
@@ -452,6 +454,7 @@ impl Bridge {
             stop: AtomicBool::new(false),
             persist_owner,
             outbound: Mutex::new(VecDeque::new()),
+            plain: Mutex::new(VecDeque::new()),
             outbound_map: Mutex::new(VecDeque::new()),
             ambiguous_pushes: Mutex::new(VecDeque::new()),
             used: Mutex::new(None),
@@ -1145,6 +1148,7 @@ impl Bridge {
             if self.stop.load(Ordering::Relaxed) {
                 return;
             }
+            self.send_plain();
             let events = self.drain_outbound();
             if events.is_empty() {
                 continue;
@@ -1169,7 +1173,13 @@ impl Bridge {
             };
             let text = self.compose_outbound(&events);
             if let Ok(id) = self.ch.send(to, &text) {
-                match events.as_slice() {
+                // 额度提醒不属于任何会话，长按回复它没有地方可送。
+                let about: Vec<&Event> = events
+                    .iter()
+                    .filter(|e| e.kind != crate::channel::EventKind::Notice)
+                    .collect();
+                match about.as_slice() {
+                    [] => {}
                     // 只关涉一个会话：进单会话映射，`route()` 的规则 1
                     // 能直接用。
                     [only] => self.record_push(id, only.session),
@@ -1189,6 +1199,17 @@ impl Bridge {
             // 发送失败：吞掉，不重试。同 `journal.rs` 的规矩——手机通道
             // 这条线程自己没发出去，不该连累任何会话；下一轮醒来时，
             // 真正要紧的新事件早就把这条盖过去了。
+        }
+    }
+
+    /// 把 `plain` 里的话发出去。没有主人、发送失败都不留着重发，理由同上。
+    fn send_plain(&self) {
+        let texts: Vec<String> = recover(self.plain.lock()).drain(..).collect();
+        let Some(to) = *recover(self.owner.lock()) else {
+            return;
+        };
+        for t in texts {
+            let _ = self.ch.send(to, &t);
         }
     }
 
@@ -1309,6 +1330,15 @@ fn event_verb(kind: crate::channel::EventKind) -> &'static str {
         crate::channel::EventKind::Stopped => "干完停下来了",
         crate::channel::EventKind::Failed => "报错了",
         crate::channel::EventKind::Vanished => "自己不见了",
+        crate::channel::EventKind::Notice => "",
+    }
+}
+
+/// 一件事写成一行。
+fn event_line(e: &Event) -> String {
+    match e.kind {
+        crate::channel::EventKind::Notice => e.name.clone(),
+        kind => format!("{}{}", event_label(e), event_verb(kind)),
     }
 }
 
@@ -1327,12 +1357,12 @@ pub fn merge(events: &[Event], lang: crate::i18n::Lang) -> String {
     let _ = lang;
     if events.len() == 1 {
         let e = &events[0];
-        return format!("{}{}", event_label(e), event_verb(e.kind));
+        return event_line(e);
     }
     let lines: Vec<String> = events
         .iter()
         .enumerate()
-        .map(|(i, e)| format!("{}. {}{}", i + 1, event_label(e), event_verb(e.kind)))
+        .map(|(i, e)| format!("{}. {}", i + 1, event_line(e)))
         .collect();
     format!("有 {} 件事：\n{}", events.len(), lines.join("\n"))
 }
@@ -1620,6 +1650,15 @@ impl BridgeHandle {
     /// 让轮询线程在下一次能检查到的地方退出。见 `Bridge::stop` 的文档。
     pub fn stop(&self) {
         self.bridge.stop();
+    }
+
+    /// 发一句现成的话给主人。
+    pub fn say(&self, text: &str) {
+        let mut q = recover(self.bridge.plain.lock());
+        if q.len() >= QUEUE_CAP {
+            q.pop_front();
+        }
+        q.push_back(text.to_string());
     }
 
     /// `PhoneUnpair` 的落地点：忘掉主人，重新打开配对，线程继续跑，
@@ -2284,6 +2323,21 @@ mod tests {
     }
 
     // ---- get_me / 轮询主循环：mock channel，不碰网络 ----
+
+    /// 派活的消息：发给主人，只发一次；没有主人就丢掉，不攒着。
+    #[test]
+    fn a_plain_line_goes_to_the_owner_once() {
+        let (b, spy) = Bridge::for_test_with_writer();
+        let h = handle_around(b);
+        h.say("任务 #a1b2c3 完成");
+        h.bridge.send_plain();
+        h.bridge.send_plain();
+        assert_eq!(*spy.replies.lock().unwrap(), ["任务 #a1b2c3 完成"]);
+        *h.bridge.owner.lock().unwrap() = None;
+        h.say("x");
+        h.bridge.send_plain();
+        assert!(h.bridge.plain.lock().unwrap().is_empty());
+    }
 
     /// 可编程的 mock：`get_me` 给定的一个结果，`poll`/`drain` 各自是一串
     /// 排好队的结果，用完就返回空批次/0（不是错误）——这是两条**独立**
@@ -3220,6 +3274,16 @@ mod tests {
         }
     }
 
+    /// 额度提醒：整句照发，不套「某某会话怎么了」。
+    #[test]
+    fn a_notice_is_sent_as_it_is() {
+        use crate::channel::EventKind::{Notice, Stopped};
+        let n = named_event(0, Notice, "Claude 额度用了 82%", "");
+        assert_eq!(merge(std::slice::from_ref(&n), crate::i18n::Lang::Zh), "Claude 额度用了 82%");
+        let both = merge(&[named_event(1, Stopped, "甲", "p"), n], crate::i18n::Lang::Zh);
+        assert!(both.ends_with("\n2. Claude 额度用了 82%"), "{both}");
+    }
+
     /// 合并不需要模型。断网八小时不该在恢复瞬间收到五百条。
     #[test]
     fn several_events_become_one_message() {
@@ -3835,6 +3899,8 @@ mod tests {
     fn draining_cat_manager() -> (crate::session::SessionManager, u32, tempfile::TempDir) {
         let mgr = crate::session::SessionManager::new();
         mgr.register_profile(crate::profile::Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "bridge-drain-fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: false,
@@ -3857,6 +3923,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         });
@@ -3919,6 +3986,8 @@ mod tests {
         let mgr = crate::session::SessionManager::new();
         let script = r#"use Time::HiRes qw(time); system("stty raw -echo"); $|=1; my $last = time; while (sysread(STDIN, my $c, 1)) { if ($c eq "\r") { printf("GAP=%d;\r\n", (time - $last) * 1000); last } $last = time } sleep 5"#;
         mgr.register_profile(crate::profile::Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "bridge-gap-fake".into(),
             command: vec![crate::sys::testing::tool("perl"), "-e".into(), script.into()],
             is_agent: false,
@@ -3941,6 +4010,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         });
@@ -3972,6 +4042,8 @@ mod tests {
     fn session_manager_type_into_submits_not_just_types() {
         let mgr = crate::session::SessionManager::new();
         mgr.register_profile(crate::profile::Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "bridge-c1-fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: false,
@@ -3994,6 +4066,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         });

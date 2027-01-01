@@ -38,6 +38,7 @@ pub mod projects;
 pub mod proto;
 pub mod pty;
 pub mod qr;
+pub mod quota;
 pub mod resume_notes;
 pub mod runtime;
 pub mod secrets;

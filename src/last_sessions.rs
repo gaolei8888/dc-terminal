@@ -80,6 +80,9 @@ pub struct RecordedSession {
     /// 留下的旧对话上。见 `continue_flags`。旧文件没有这一项 = 用过，照旧。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unused: bool,
+    /// 派来的任务的 key（`SessionManager::task_of`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 /// 磁盘格式。跟 `secrets.rs` 一样包一层表，留出将来加别的段的余地。
@@ -302,6 +305,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("last-sessions.toml");
         let r = RecordedSession {
+            task: None,
             dir: "/tmp".into(),
             profile: "claude".into(),
             tag: "t".into(),

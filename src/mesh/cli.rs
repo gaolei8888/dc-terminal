@@ -1,4 +1,5 @@
 //! `dct login` / `dct invite` / `dct join` / `dct peers` / `dct send`。
+//! `dct task` / `dct done` 的部分在 `task_cli`。
 //!
 //! 这里只是把话说给人听：真正的事（换令牌、问别的电脑、签名单）都在守护
 //! 进程里做——它握着中转连接、钥匙和密钥仓，命令行这边一样也不碰。
@@ -36,7 +37,7 @@ fn wait_for(req: &Request) -> Duration {
     }
 }
 
-type Call<'a> = &'a mut dyn FnMut(Request) -> Result<Response>;
+pub(super) type Call<'a> = &'a mut dyn FnMut(Request) -> Result<Response>;
 
 /// `dct join` 的参数。
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -132,6 +133,20 @@ fn dispatch(
                 .and_then(|v| v.trim().parse().ok());
             send(call, out, err, lang, rest, from)
         }
+        "task" | "tasks" | "done" => {
+            let from = std::env::var(crate::session::SESSION_ID_ENV)
+                .ok()
+                .and_then(|v| v.trim().parse().ok());
+            let piped = || super::task_cli::read_piped(std::io::stdin());
+            if cmd == "tasks" {
+                let list = ["list".to_string()];
+                super::task_cli::task(call, out, err, lang, &list, from, &piped, &super::task_cli::here(), unix_now())
+            } else if cmd == "task" {
+                super::task_cli::task(call, out, err, lang, rest, from, &piped, &super::task_cli::here(), unix_now())
+            } else {
+                super::task_cli::done(call, out, err, lang, rest, from, &piped)
+            }
+        }
         _ => 2,
     }
 }
@@ -203,7 +218,7 @@ fn c(s: &str) -> String {
     crate::mesh::deliver::clean_name(s)
 }
 
-fn say_error(err: &mut dyn Write, lang: Lang, e: &ErrorCode) {
+pub(super) fn say_error(err: &mut dyn Write, lang: Lang, e: &ErrorCode) {
     let _ = writeln!(err, "{}", msg::error(lang, e));
 }
 
@@ -498,7 +513,14 @@ fn load_line(lang: Lang, load: Option<&crate::proto::PeerLoad>, is_me: bool) -> 
     if parts.is_empty() {
         msg::mesh_load_unknown(lang)
     } else {
-        format!("    {}", parts.join(" · "))
+        let age = match l.age_s {
+            None => msg::mesh_load_age_unknown(lang),
+            Some(a) if u64::from(a) > crate::sys::load::STALE_AFTER.as_secs() => {
+                msg::mesh_load_age(lang, a)
+            }
+            Some(_) => String::new(),
+        };
+        format!("    {}{age}", parts.join(" · "))
     }
 }
 
@@ -916,6 +938,7 @@ mod tests {
             tentacles: vec![],
             load: load.map(|machine| PeerLoad {
                 machine,
+                age_s: Some(if name == "win" { 7200 } else { 3 }),
                 ..Default::default()
             }),
         };
@@ -960,7 +983,7 @@ mod tests {
             format!(
                 "  本机  (这台)\n    负载还没读到\n{n}\
                  \x20 gb10  (在线)\n    20 核 · 内存空闲 68% · 负载 3% · NVIDIA GB10 0%\n{n}\
-                 \x20 win  (在线)\n    1 核 · RTX\n{n}\
+                 \x20 win  (在线)\n    1 核 · RTX（2 小时前的）\n{n}\
                  \x20 blank  (在线)\n    负载不知道\n{n}\
                  \x20 old  (在线)\n    负载不知道（那台的 dct 要升级）\n{n}\
                  \x20 off  (不在线)\n"
@@ -970,7 +993,7 @@ mod tests {
         for want in [
             "    load not read yet\n",
             "    20 cores · 68% memory free · load 3% · NVIDIA GB10 0%\n",
-            "    1 core · RTX\n",
+            "    1 core · RTX (2 h ago)\n",
             "    load unknown\n",
             "    load unknown (that computer's dct needs an update)\n",
         ] {
@@ -1113,7 +1136,7 @@ mod tests {
         );
         assert_eq!(
             (code, err.trim()),
-            (1, "太长了，请缩短或者改成派活（下一步）")
+            (1, "太长了，最多 8000 字。请缩短")
         );
 
         // 没有内容、没有地址：不问守护进程，退 2。

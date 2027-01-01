@@ -199,8 +199,13 @@ pub(crate) fn draw(f: &mut Frame, area: Rect, app: &mut App) {
         .unwrap_or(0);
     let prompt = super::computers::invite_lines(&app.mesh, app.lang, width, now);
     let section = super::computers::section_lines(&app.mesh, app.lang, width);
+    let quota = super::quota::line(&app.quota.view, app.lang, width, now, &crate::sys::time::local);
+    let (quota_area, inner) = quota_row(inner, quota.is_some(), prompt.len());
     let (prompt_area, list_area, section_area) = split(inner, prompt.len(), section.len());
     f.render_widget(block, area);
+    if let Some(line) = quota {
+        f.render_widget(Paragraph::new(line), quota_area);
+    }
     f.render_widget(Paragraph::new(prompt), prompt_area);
     if app.rows.is_empty() {
         f.render_widget(
@@ -221,6 +226,11 @@ pub(crate) fn draw(f: &mut Frame, area: Rect, app: &mut App) {
         } else {
             Style::default().add_modifier(Modifier::BOLD)
         };
+        // 列表变高了（额度那一行、邀请码收起来）就往回滚一点，底下别空着：
+        // `List` 自己只管选中行看得见，不会把滚过头的收回来。
+        let most = items.len().saturating_sub(list_area.height as usize);
+        let offset = app.list_state.offset_mut();
+        *offset = (*offset).min(most);
         f.render_stateful_widget(
             List::new(items)
                 .highlight_symbol("▶ ")
@@ -845,6 +855,19 @@ fn peer_note(status: Option<PeerStatus>, lang: crate::i18n::Lang) -> Option<&'st
     }
 }
 
+/// 额度那一行占标题下面头一行，返回（它的位置、剩下的）。没有就一行都不占；
+/// 屏幕矮得连邀请码加一行列表都放不下了，先省掉它。
+fn quota_row(inner: Rect, wanted: bool, prompt: usize) -> (Rect, Rect) {
+    let h = u16::from(wanted && usize::from(inner.height) >= prompt + 2);
+    let row = Rect { height: h, ..inner };
+    let rest = Rect {
+        y: inner.y + h,
+        height: inner.height - h,
+        ..inner
+    };
+    (row, rest)
+}
+
 /// 把标题下面那块分成三截：邀请码、列表、「我的电脑」。高度不够时先保
 /// 邀请码（码一位都不能丢），再给列表留至少一行，剩下的才给底部那一段。
 fn split(inner: Rect, prompt: usize, section: usize) -> (Rect, Rect, Rect) {
@@ -998,6 +1021,58 @@ mod tests {
             1,
             "只有一路上架，标记不该出现第二次：{c}"
         );
+    }
+
+    /// 额度那一行出现、消失时列表跟着让位、收回，选中的那一行始终看得见。
+    #[test]
+    fn the_list_moves_with_the_quota_line_and_keeps_the_selection_visible() {
+        use crate::quota::{QuotaItem, QuotaView, Window};
+        let (mut app, dir) = App::test_app();
+        app.lang = crate::i18n::Lang::Zh;
+        let sessions = (1..=8)
+            .map(|i| busy(i, &real_dir(&dir, &format!("proj{i}"))))
+            .collect();
+        app.set_sessions(sessions);
+        app.list_state.select(Some(app.rows.len() - 1));
+        let now = crate::sys::time::now();
+        let view = QuotaView {
+            items: vec![QuotaItem {
+                machine: None,
+                profile: "claude".into(),
+                label: "Claude".into(),
+                windows: vec![Window {
+                    id: "w".into(),
+                    minutes: None,
+                    used: 82,
+                    resets_at: None,
+                    read_at: now,
+                }],
+                balances: vec![],
+                problem: None,
+            }],
+            notices: vec![],
+        };
+        let mut term = Terminal::new(TestBackend::new(80, 6)).unwrap();
+        let rows = |term: &Terminal<TestBackend>| -> Vec<String> {
+            let b = term.backend().buffer();
+            (0..b.area.height)
+                .map(|y| (0..b.area.width).map(|x| b.cell((x, y)).unwrap().symbol()).collect())
+                .collect()
+        };
+        for on in [false, true, false, true] {
+            app.quota.view = if on { view.clone() } else { QuotaView::default() };
+            term.draw(|f| draw(f, f.area(), &mut app)).unwrap();
+            let r = rows(&term);
+            assert_eq!(r[1].contains("Claude 82%"), on, "{r:#?}");
+            assert!(r.iter().any(|l| l.contains('▶') && l.contains("proj8")), "{r:#?}");
+            let listed = r.iter().filter(|l| l.contains("proj")).count();
+            // 标题里也有当前项目的名字。
+            assert_eq!(listed, if on { 5 } else { 6 }, "{r:#?}");
+        }
+        // 矮到只剩一行：给列表。
+        let mut term = Terminal::new(TestBackend::new(80, 2)).unwrap();
+        term.draw(|f| draw(f, f.area(), &mut app)).unwrap();
+        assert!(rows(&term)[1].contains("proj8"));
     }
 
     /// 数字号码跟着「最近用过」走：十一个项目里最新的那个是 `1`，最旧的两个

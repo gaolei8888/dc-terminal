@@ -379,6 +379,7 @@ pub(crate) fn run_with_hooks(
     {
         let mc = mesh_ctl.clone();
         let note_mgr = mgr.clone();
+        let news_bridge = bridge.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(crate::mesh::deliver::TICK);
             // 登录、退出、改名都在这一拍里跟上。
@@ -386,8 +387,44 @@ pub(crate) fn run_with_hooks(
             if let Some((m, n)) = mc.running() {
                 // 一拍里敲字 panic 了，这条线不能跟着死（`tick_catching`）。
                 crate::mesh::deliver::tick_catching(&m);
+                crate::mesh::task::auto::open_tick_catching(&m);
+                crate::mesh::task::tick_catching(&m);
+                let news = recover(m.lock()).task_news();
+                if let Some(b) = recover(news_bridge.lock()).as_ref() {
+                    news.iter().for_each(|t| b.say(t));
+                }
                 // 有人用邀请码进了组：新名单发给组里其余的电脑（`invite::flush_outbox`）。
                 crate::mesh::invite::flush_outbox(&m, n.as_ref());
+            }
+        });
+    }
+
+    // 派活的收发：对方不在线、没回音的，隔一会儿再送。跟投递线程分开，慢的
+    // 电脑不拖住往会话里敲字。
+    {
+        let mc = mesh_ctl.clone();
+        std::thread::spawn(move || {
+            let mut pace = crate::mesh::task::Pace::default();
+            loop {
+                std::thread::sleep(crate::mesh::task::SYNC_EVERY);
+                if let Some((m, n)) = mc.running() {
+                    crate::mesh::task::sync_catching(&m, n.as_ref(), &mut pace);
+                }
+            }
+        });
+    }
+
+    // 派活：排队的再挑一遍，做着活的电脑问一声还在不在。又是一条线：问一圈
+    // 关着的电脑能等二十几秒，不能耽误上面补送结果。
+    {
+        let mc = mesh_ctl.clone();
+        std::thread::spawn(move || {
+            let mut asked_at = 0;
+            loop {
+                std::thread::sleep(crate::mesh::task::SYNC_EVERY);
+                if let Some((m, n)) = mc.running() {
+                    crate::mesh::task::auto::place_tick_catching(&m, n.as_ref(), &mut asked_at);
+                }
             }
         });
     }
@@ -425,8 +462,21 @@ pub(crate) fn run_with_hooks(
         }));
     }
 
+    // 各家额度。后台线程只在真正的守护进程里起：测试不该去读这台电脑上真实的
+    // `~/.codex`，更不该拿假密钥去打真网站。
+    let quota = Arc::new(crate::quota::watch::Center::new(
+        socket.parent().unwrap_or(Path::new(".")),
+        profiles_dir.clone(),
+        secrets.clone(),
+        Some(event_tx.clone()),
+    ));
+    if should_install_skill(socket, crate::proto::socket_path().as_path()) {
+        quota.spawn();
+    }
+
     for conn in listener.incoming() {
         let conn = conn?;
+        let qt = quota.clone();
         let m = mgr.clone();
         let s = store.clone();
         let sec = secrets.clone();
@@ -440,7 +490,7 @@ pub(crate) fn run_with_hooks(
         let mc = mesh_ctl.clone();
         let dr = drain.clone();
         std::thread::spawn(move || {
-            if let Err(e) = serve(conn, m, s, sec, pd, ph, br, et, wb, pr, lv, mc, dr) {
+            if let Err(e) = serve(conn, m, s, sec, pd, ph, br, et, wb, pr, lv, mc, dr, qt) {
                 eprintln!("连接处理失败: {e}");
             }
         });
@@ -476,7 +526,7 @@ pub(crate) struct DrainHooks {
 /// 和大多数安装器都这么做）之后，`/proc/self/exe` 读出来是
 /// `…/dct (deleted)`——那个文件已经不在了，同一个路径上现在是新版本，正是
 /// 要起的那个。
-fn own_exe() -> Result<PathBuf> {
+pub(crate) fn own_exe() -> Result<PathBuf> {
     Ok(strip_deleted(std::env::current_exe()?))
 }
 
@@ -970,6 +1020,58 @@ fn handle_mesh(
             .ok_or(MeshProblem::NotLoggedIn)
             .and_then(|(m, n)| crate::mesh::deliver::send(&m, n.as_ref(), &to, &text, from_session))
             .map(Response::MeshSent),
+        Request::TaskSend {
+            to,
+            text,
+            timeout_s,
+            from_session,
+        } => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .and_then(|(m, n)| {
+                crate::mesh::task::assign(&m, n.as_ref(), &to, &text, timeout_s, from_session)
+            })
+            .map(|(task, reach)| Response::TaskSent { task, reach }),
+        Request::TaskNew {
+            text,
+            project,
+            need,
+            timeout_s,
+            from_session,
+        } => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .and_then(|(m, n)| {
+                let n = n.as_ref();
+                crate::mesh::task::auto::create(
+                    &m, n, &text, &project, need, timeout_s, from_session,
+                )
+            })
+            .map(|(task, reach)| Response::TaskSent { task, reach }),
+        // 看板每两秒来问一次，没登录不是错。
+        Request::TaskNews => Ok(Response::TaskNews(
+            ctl.running().map_or_else(Vec::new, |(m, _)| recover(m.lock()).take_task_news()),
+        )),
+        Request::TaskList => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .map(|(m, _)| recover(m.lock()).task_list())
+            .map(|(tasks, damaged)| Response::Tasks { tasks, damaged }),
+        Request::TaskCancel { id, from_session } => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .and_then(|(m, _)| recover(m.lock()).task_cancel(&id, from_session))
+            .map(Response::Task),
+        Request::TaskDone {
+            id,
+            text,
+            failed,
+            from_session,
+        } => ctl
+            .running()
+            .ok_or(MeshProblem::NotLoggedIn)
+            .and_then(|(m, _)| recover(m.lock()).task_done(&id, &text, failed, from_session))
+            .map(Response::Task),
         other => return Response::Error(ErrorCode::BadRequest(format!("{other:?}"))),
     };
     r.unwrap_or_else(|p| Response::Error(ErrorCode::Mesh(p)))
@@ -1441,7 +1543,7 @@ fn restore_sessions_with(
         } else {
             Some(record.tag.as_str())
         };
-        let resumed = mgr.restore(
+        let resumed = mgr.restore_tasked(
             &record.dir,
             &record.profile,
             secret.as_deref(),
@@ -1450,6 +1552,7 @@ fn restore_sessions_with(
             tag,
             record.conversation_id.as_deref(),
             record.id,
+            record.task.as_deref(),
         );
         if let Ok(id) = resumed {
             let resumed_by_id = crate::last_sessions::will_resume_by_id(record, all);
@@ -1635,7 +1738,7 @@ fn watch_resumed_by_id(
                         let tag = Some(r.tag.as_str()).filter(|t| !t.is_empty());
                         // 换一个新编号：重启后补投递的「继续」是按旧编号排的队，
                         // 新开的对话不该收到它（见 `resume_notes::step`）。
-                        let reason = match mgr.create_resuming(
+                        let reason = match mgr.restore_tasked(
                             &r.dir,
                             &r.profile,
                             w.secret.as_deref(),
@@ -1643,6 +1746,8 @@ fn watch_resumed_by_id(
                             false,
                             tag,
                             None,
+                            None,
+                            r.task.as_deref(),
                         ) {
                             Ok(_) => SessionResumeSkipReason::ConversationGone,
                             Err(e) => {
@@ -1940,6 +2045,7 @@ fn serve(
     live: Arc<crate::live::LiveState>,
     mesh: Arc<MeshCtl>,
     drain: Arc<DrainCtl>,
+    quota: Arc<crate::quota::watch::Center>,
 ) -> Result<()> {
     let mut out = stream.try_clone()?;
     let reader = BufReader::new(stream);
@@ -1960,7 +2066,13 @@ fn serve(
                 | Request::MeshRemove { .. }
                 | Request::MeshRename { .. }
                 | Request::MeshPeers
-                | Request::MeshSend { .. }),
+                | Request::MeshSend { .. }
+                | Request::TaskSend { .. }
+                | Request::TaskNew { .. }
+                | Request::TaskNews
+                | Request::TaskList
+                | Request::TaskCancel { .. }
+                | Request::TaskDone { .. }),
             ) => handle_mesh(
                 req,
                 &mesh,
@@ -1986,6 +2098,7 @@ fn serve(
             ),
             Ok(Request::DrainStatus { renew }) => drain.status(renew),
             Ok(Request::DrainCancel) => drain.cancel(),
+            Ok(Request::Quota { lang }) => Response::Quota(quota.view(lang)),
             // 远程操作这两条要用到多电脑那一路（`MeshCtl`），也只从本机
             // socket 上来（`Origin::Local`）：局域网手机页不能替这台电脑开门，
             // 也不能借这台电脑去操作别的电脑。
@@ -2039,7 +2152,19 @@ struct MeshInbox {
     load: AgentSampler,
 }
 
-type AgentSampler = crate::sys::load::Sampler<(crate::sys::load::MachineLoad, Vec<String>)>;
+/// 一次读齐：负载，和现在能开会话的 agent（各自登录了没有）。
+#[derive(Debug, Clone, Default)]
+struct Reading {
+    machine: crate::sys::load::MachineLoad,
+    agents: Vec<crate::mesh::task::choose::AgentOffer>,
+}
+
+type AgentSampler = crate::sys::load::Sampler<Reading>;
+
+/// 问一个 agent 登录了没有，最多等多久。
+const SIGNED_IN_TIMEOUT: Duration = Duration::from_secs(3);
+/// 派活的探问等新读数最多等多久：读负载最慢 5 秒，查登录 3 秒，两样并排。
+const FRESH_WAIT: Duration = Duration::from_secs(7);
 
 fn agent_sampler(profiles_dir: PathBuf, secrets: Arc<Mutex<SecretStore>>) -> AgentSampler {
     crate::sys::load::Sampler::new(
@@ -2055,7 +2180,26 @@ fn agent_sampler(profiles_dir: PathBuf, secrets: Arc<Mutex<SecretStore>>) -> Age
                     .collect()
             };
             let agents = ready_agents(&all, &|n| keyed.contains(n), &command_exists);
-            (crate::sys::load::read_machine(), agents)
+            // 查登录要起进程：几个并排问，跟读负载也并排。
+            std::thread::scope(|s| {
+                let hs: Vec<_> = agents
+                    .into_iter()
+                    .map(|name| {
+                        let p = all.iter().find(|p| p.name == name).cloned();
+                        s.spawn(move || crate::mesh::task::choose::AgentOffer {
+                            signed_in: p.and_then(|p| {
+                                p.signed_in(&|c| {
+                                    crate::sys::load::exit_ok(c, SIGNED_IN_TIMEOUT)
+                                })
+                            }),
+                            name,
+                        })
+                    })
+                    .collect();
+                let machine = crate::sys::load::read_machine();
+                let agents = hs.into_iter().filter_map(|h| h.join().ok()).collect();
+                Reading { machine, agents }
+            })
         }),
     )
 }
@@ -2111,6 +2255,19 @@ impl MeshInbox {
     }
 }
 
+impl MeshInbox {
+    /// 叫这个名字的文件夹：最近的、钉住的项目，再加上现有会话的。不看磁盘。
+    fn projects_named(&self, name: &str) -> Vec<PathBuf> {
+        use crate::mesh::deliver::Inbox;
+        let open = self.mgr.list().into_iter().map(|s| PathBuf::from(s.dir));
+        let all = self.projects().into_iter().chain(open);
+        all.filter(|d| {
+            !name.is_empty() && crate::mesh::task::auto::project_of(&d.to_string_lossy()) == name
+        })
+        .collect()
+    }
+}
+
 impl crate::mesh::deliver::Inbox for MeshInbox {
     fn sessions(&self) -> Vec<crate::session::SessionInfo> {
         self.local.sessions()
@@ -2129,23 +2286,110 @@ impl crate::mesh::deliver::Inbox for MeshInbox {
     }
 
     fn load(&self) -> Option<crate::proto::PeerLoad> {
-        let (machine, agents) = self.load.latest()?;
+        let (r, age) = self.load.latest()?;
         Some(crate::proto::PeerLoad {
-            machine,
+            machine: r.machine,
+            age_s: Some(u32::try_from(age.as_secs()).unwrap_or(u32::MAX)),
             projects: self
                 .projects()
                 .iter()
                 .take(crate::mesh::deliver::MAX_LOAD_LIST)
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            agents,
+            // 确定没登录的不算「现在就能开」。
+            agents: r
+                .agents
+                .into_iter()
+                .filter(|a| a.signed_in != Some(false))
+                .map(|a| a.name)
+                .collect(),
         })
+    }
+
+    fn offer(&self, project: &str) -> crate::mesh::task::choose::Offer {
+        use crate::session::SessionState;
+        let r = self.load.fresh(FRESH_WAIT).unwrap_or_default();
+        let (all, _) = all_profiles(&self.profiles_dir);
+        let dir = self.find_project(project);
+        let sessions = self.mgr.list();
+        crate::mesh::task::choose::Offer {
+            os: std::env::consts::OS.to_string(),
+            machine: r.machine,
+            agents: r
+                .agents
+                .into_iter()
+                // 看不出输入框什么时候出来的，话就不知道该何时送：不接活。
+                .filter(|a| all.iter().any(|p| p.name == a.name && p.ready_pattern.is_some()))
+                .collect(),
+            last_agent: dir
+                .as_deref()
+                .and_then(|d| recover(self.store.lock()).own_profile_for(d)),
+            has_project: dir.is_some(),
+            project_busy: crate::mesh::task::auto::busy_in(&sessions, project),
+            working: sessions.iter().filter(|s| s.state == SessionState::Working).count() as u32,
+            restarting: self.draining() || self.settling(),
+        }
+    }
+
+    fn knows_project(&self, name: &str) -> bool {
+        !self.projects_named(name).is_empty()
+    }
+
+    fn find_project(&self, name: &str) -> Option<PathBuf> {
+        self.projects_named(name).into_iter().find(|d| d.is_dir())
+    }
+
+    fn open_session(&self, dir: &Path, agent: &str, key: &str) -> Result<u32, String> {
+        let (all, _) = all_profiles(&self.profiles_dir);
+        if !all.iter().any(|p| p.name == agent && p.is_agent && p.ready_pattern.is_some()) {
+            return Err(crate::i18n::msg::task_why(
+                self.mgr.agent_lang(),
+                &crate::mesh::task::choose::Why::NoAgent(agent.to_string()),
+            ));
+        }
+        let secret = recover(self.secrets.lock()).get(agent).map(str::to_string);
+        self.mgr
+            .create_for_task(dir, agent, secret.as_deref(), &all, key)
+            .map_err(|e| match e.downcast_ref::<crate::proto::CodedError>() {
+                Some(c) => crate::i18n::msg::error(self.mgr.agent_lang(), &c.0),
+                None => e.to_string(),
+            })
+    }
+
+    fn task_sessions(&self) -> Vec<(u32, String)> {
+        let all = self.mgr.list().into_iter();
+        all.filter_map(|s| Some((s.id, self.mgr.task_of(s.id)?))).collect()
+    }
+
+    fn at_input(&self, id: u32) -> bool {
+        self.mgr.at_input(id)
+    }
+
+    fn stop_session(&self, id: u32) {
+        if let Err(e) = self.mgr.stop(id) {
+            eprintln!("取消任务时停不掉 {id} 号会话：{e}");
+        }
+    }
+
+    fn task_over(&self, id: u32) {
+        self.mgr.task_over(id);
+    }
+
+    fn lang(&self) -> crate::i18n::Lang {
+        self.mgr.agent_lang()
+    }
+
+    fn settling(&self) -> bool {
+        self.local.settling()
     }
 
     fn remote_call(&self, from: &str, req: Request) -> Response {
         let (grants, name) = self.grants(from);
         if let Err(code) = crate::mesh::remote::allowed(&req, &grants, from, &self.projects()) {
             return Response::Error(code);
+        }
+        if let Request::TaskProbe { project } = &req {
+            return Response::TaskOffer(self.offer(project));
         }
         let event_tx = recover(self.event_tx.lock()).clone();
         handle(
@@ -2294,9 +2538,12 @@ fn handle(
         // - `RemoteCall`：不许借这台电脑去操作第三台（A 转跳到 C）；
         // - `RemoteControl`：「允许我的其他电脑操作这台」的开关连读都不给——
         //   让别人替这台电脑开门，等于没有这道门。
-        Request::RemoteCall { .. } | Request::RemoteControl { .. } => {
-            Ok(Response::Error(ErrorCode::RemoteForbidden))
-        }
+        // - `Quota`：这一版只给本机看。
+        // - `TaskProbe`：远端来的在 `MeshInbox::remote_call` 就答了，到这里的只有手机页。
+        Request::RemoteCall { .. }
+        | Request::RemoteControl { .. }
+        | Request::Quota { .. }
+        | Request::TaskProbe { .. } => Ok(Response::Error(ErrorCode::RemoteForbidden)),
         Request::List => Ok(Response::Sessions(mgr.list())),
         Request::Profiles { lang } => {
             let (all, mut warnings) = all_profiles(profiles_dir);
@@ -2609,7 +2856,13 @@ fn handle(
         | Request::MeshRemove { .. }
         | Request::MeshRename { .. }
         | Request::MeshPeers
-        | Request::MeshSend { .. } => Ok(Response::Error(ErrorCode::BadRequest(
+        | Request::MeshSend { .. }
+        | Request::TaskSend { .. }
+        | Request::TaskNew { .. }
+        | Request::TaskNews
+        | Request::TaskList
+        | Request::TaskCancel { .. }
+        | Request::TaskDone { .. } => Ok(Response::Error(ErrorCode::BadRequest(
             "Mesh requests are local only".into(),
         ))),
         // 同上：排空只从本机 socket 上答。
@@ -4475,6 +4728,8 @@ mod tests {
     // create() 里的 git checkpoint。
     fn fake_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "daemon-lock-fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: true,
@@ -4497,6 +4752,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -4710,6 +4966,8 @@ mod tests {
     // 而不是 Stopped（同 session.rs::tests::failing_agent）。
     fn failing_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "daemon-explain-fake".into(),
             command: crate::sys::testing::sh_c("echo BOOM; sleep 5"),
             is_agent: true,
@@ -4732,6 +4990,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -5171,6 +5430,17 @@ mod tests {
     }
 
     /// 第二道：就算路由层漏了，`Kill` 这种白名单外的请求进了 `handle` 也到不了执行。
+    /// 额度这一版只给本机看：手机页和别的电脑都问不到。
+    #[test]
+    fn quota_is_answered_on_the_local_socket_only() {
+        let home = tempfile::tempdir().unwrap();
+        for origin in [remote(), Origin::Http] {
+            let req = Request::Quota { lang: crate::i18n::Lang::Zh };
+            let resp = handle_from(origin, home.path(), req);
+            assert!(matches!(resp, Response::Error(ErrorCode::RemoteForbidden)), "{resp:?}");
+        }
+    }
+
     #[test]
     fn remote_origin_is_refused_off_whitelist_even_inside_handle() {
         let home = tempfile::tempdir().unwrap();
@@ -5222,7 +5492,19 @@ mod tests {
             me: std::sync::OnceLock::new(),
             load: crate::sys::load::Sampler::new(
                 Arc::new(std::time::Instant::now),
-                Arc::new(|| (Default::default(), vec!["claude".into()])),
+                Arc::new(|| Reading {
+                    machine: Default::default(),
+                    agents: vec![
+                        crate::mesh::task::choose::AgentOffer {
+                            name: "claude".into(),
+                            signed_in: None,
+                        },
+                        crate::mesh::task::choose::AgentOffer {
+                            name: "codex".into(),
+                            signed_in: Some(false),
+                        },
+                    ],
+                }),
             ),
         };
         (inbox, me_ep, profiles_dir)
@@ -5244,6 +5526,54 @@ mod tests {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         assert_eq!(got.projects, want);
+    }
+
+    fn pin_repo(inbox: &MeshInbox, home: &Path) {
+        let repo = home.join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo(&repo);
+        recover(inbox.store.lock()).pin(&repo);
+    }
+
+    /// 探问要过开关；手机页那一路不认。没登录的 agent 报得出来，由派活那头去掉。
+    #[test]
+    fn a_probe_obeys_the_switch_and_says_what_this_computer_can_do() {
+        use crate::mesh::deliver::Inbox;
+        let probe = |p: &str| Request::TaskProbe { project: p.into() };
+        for on in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let (inbox, _, _p) = mesh_inbox(home.path(), on);
+            pin_repo(&inbox, home.path());
+            match inbox.remote_call("c-other", probe("proj")) {
+                Response::TaskOffer(o) => {
+                    assert!(on && o.has_project && !o.project_busy);
+                    let agents: Vec<_> =
+                        o.agents.iter().map(|a| (a.name.as_str(), a.signed_in)).collect();
+                    assert_eq!(agents, [("claude", None), ("codex", Some(false))]);
+                }
+                Response::Error(ErrorCode::RemoteControlOff) => assert!(!on),
+                other => panic!("{other:?}"),
+            }
+            assert!(!inbox.offer("没有这个").has_project);
+        }
+        let home = tempfile::tempdir().unwrap();
+        let r = handle_from(Origin::Http, home.path(), probe("proj"));
+        assert!(matches!(r, Response::Error(ErrorCode::RemoteForbidden)), "{r:?}");
+    }
+
+    #[test]
+    fn a_session_opened_for_a_task_carries_its_key() {
+        use crate::mesh::deliver::Inbox;
+        let home = tempfile::tempdir().unwrap();
+        let (inbox, _, _p) = mesh_inbox(home.path(), true);
+        pin_repo(&inbox, home.path());
+        let dir = inbox.find_project("proj").unwrap();
+        let e = inbox.open_session(&dir, "shell", "c-other/a1b2c3").unwrap_err();
+        assert!(e.contains("shell"), "没有就绪标记的不开：{e}");
+        inbox.mgr.register_profile(fake_agent());
+        let id =
+            inbox.mgr.create_for_task(&dir, "daemon-lock-fake", None, &[], "c-other/a1b2c3").unwrap();
+        assert_eq!(inbox.task_sessions(), [(id, "c-other/a1b2c3".to_string())]);
     }
 
     #[test]
@@ -5747,6 +6077,8 @@ mod tests {
     // 靠的是编号本身，不靠 `waiting()`。
     fn plain_shell() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "daemon-wire-fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: false,
@@ -5769,6 +6101,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -6219,6 +6552,23 @@ mod tests {
                 to: "pc/s".into(),
                 text: "t".into(),
                 from_session: None,
+            },
+            Request::TaskSend {
+                to: "pc/s".into(),
+                text: "t".into(),
+                timeout_s: 60,
+                from_session: None,
+            },
+            Request::TaskList,
+            Request::TaskCancel {
+                id: "a1b2c3".into(),
+                from_session: None,
+            },
+            Request::TaskDone {
+                id: "a1b2c3".into(),
+                text: "t".into(),
+                failed: false,
+                from_session: Some(1),
             },
         ] {
             let resp = live_call(req, &secrets, &test_live());
@@ -6720,6 +7070,23 @@ mod mesh_tests {
                 to: "pc/s".into(),
                 text: "t".into(),
                 from_session: None,
+            },
+            Request::TaskSend {
+                to: "pc/s".into(),
+                text: "t".into(),
+                timeout_s: 60,
+                from_session: None,
+            },
+            Request::TaskList,
+            Request::TaskCancel {
+                id: "a1b2c3".into(),
+                from_session: None,
+            },
+            Request::TaskDone {
+                id: "a1b2c3".into(),
+                text: "t".into(),
+                failed: false,
+                from_session: Some(1),
             },
         ] {
             let r = mesh_call(req, &ctl, &secrets, &t.path().join("profiles"), &no_network);

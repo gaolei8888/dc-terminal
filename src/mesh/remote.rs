@@ -67,7 +67,9 @@ pub fn capability_of(req: &Request) -> Option<Capability> {
         | Request::Profiles { .. }
         // 开机编号：操作方靠它发现这台重启过、会话号重新数过了（`ui::remote::Ids`），
         // 不然它手里的旧号会指到别的会话上去。只读、不碰任何状态。
-        | Request::Instance => Some(View),
+        | Request::Instance
+        // 派活的探问只读，归「看」：`counts_as_presence` 因此不算在场。
+        | Request::TaskProbe { .. } => Some(View),
 
         Request::Input { .. }
         | Request::Submit { .. }
@@ -116,11 +118,19 @@ pub fn capability_of(req: &Request) -> Option<Capability> {
         | Request::MeshRename { .. }
         | Request::MeshPeers
         | Request::MeshSend { .. }
+        | Request::TaskSend { .. }
+        | Request::TaskNew { .. }
+        | Request::TaskNews
+        | Request::TaskList
+        | Request::TaskCancel { .. }
+        | Request::TaskDone { .. }
         | Request::Drain { .. }
         | Request::DrainStatus { .. }
         | Request::DrainCancel
         | Request::RemoteCall { .. }
-        | Request::RemoteControl { .. } => None,
+        | Request::RemoteControl { .. }
+        // 这一版只给本机看，把各台电脑合到一起是下一步。
+        | Request::Quota { .. } => None,
     }
 }
 
@@ -340,6 +350,7 @@ mod tests {
             },
             Request::PinProject { dir: "/p".into() },
             Request::RemoteControl { set: Some(true) },
+            Request::Quota { lang: crate::i18n::Lang::Zh },
             Request::RemoteCall {
                 peer: "pc".into(),
                 req: Box::new(Request::List),

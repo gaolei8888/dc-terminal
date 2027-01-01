@@ -139,6 +139,16 @@ pub struct Profile {
     /// 不能把会话判成等人。没写 = 这个功能对它关着。
     #[serde(default)]
     pub ask_pattern: Option<String>,
+    /// 一个**刚开、还没说过话**的会话，输入框出来时屏幕上一定有的串。派来的
+    /// 任务只在看见它之后才送进去：登录、信任文件夹、选颜色那些画面上没有它，
+    /// 字就不会被打进去。没写 = 这个 agent 不能自动派活。只写实测过的。
+    #[serde(default)]
+    pub ready_pattern: Option<String>,
+    /// 问「登录了吗」的命令，退出码 0 = 登录了。跟 `login` 分开：写了
+    /// `login` 就会在没有浏览器的机器上拦住开会话，那是另一件事。
+    /// 没写就用 `login.status`；两个都没有 = 不知道。
+    #[serde(default)]
+    pub login_check: Vec<String>,
     /// agent 自己底栏上的「噪音」：每一行都一样、说明不了它此刻在干什么的那几段
     /// （claude 的 `bypass permissions on`、`? for shortcuts`、`← 4 agents`……）。
     ///
@@ -228,6 +238,10 @@ pub struct Profile {
     /// 这台电脑没登录多电脑（`dct send` 会答「没登录」）时什么都不加。
     #[serde(default)]
     pub note_args: Vec<String>,
+    /// 这一家的额度从哪儿读，见 `quota::rule`。没写 = 看板上没有它。
+    /// 写坏了也不影响 profile 别的部分，由 `dct quota` 说出来。
+    #[serde(default)]
+    pub quota: Option<crate::quota::rule::QuotaSpec>,
 }
 
 /// 把参数里的 `{id}` 换成真正的 id。
@@ -343,6 +357,25 @@ impl Profile {
                 })?))
             }
         }
+    }
+
+    pub fn ready_regex(&self) -> Result<Option<regex::Regex>> {
+        self.ready_pattern
+            .as_deref()
+            .map(|p| {
+                regex::Regex::new(p).with_context(|| format!("ready_pattern 不是合法正则: {p}"))
+            })
+            .transpose()
+    }
+
+    /// 登录了没有；`None` = 没有命令可问。
+    pub fn signed_in(&self, run: &dyn Fn(&[String]) -> Option<bool>) -> Option<bool> {
+        let cmd = if self.login_check.is_empty() {
+            self.login.as_ref().map(|l| l.status.as_slice()).unwrap_or_default()
+        } else {
+            &self.login_check
+        };
+        if cmd.is_empty() { None } else { run(cmd) }
     }
 
     pub fn ask_regex(&self) -> Result<Option<regex::Regex>> {
@@ -1165,6 +1198,44 @@ mod tests {
         )
         .unwrap();
         assert!(p.busy_regex().is_err(), "非法正则要报错，不能静默当没有");
+    }
+
+    /// 实拍的画面：codex 0.180、claude 2.1.358（2027-01-01）。
+    #[test]
+    fn first_run_screens_are_asking_and_only_the_input_box_is_ready() {
+        let hit = |p: &Profile, s: &str| {
+            (
+                p.ask_regex().unwrap().unwrap().is_match(s),
+                p.ready_regex().unwrap().unwrap().is_match(s),
+            )
+        };
+        let codex = Profile::builtin("codex").unwrap();
+        let login = "  Choose how you want to use Codex.\n> 1. Sign in with ChatGPT\n  Press enter to continue\n\n";
+        let trust = "  Trust this folder? Codex can read, edit, and run files here\n\n› 1. Trust and continue\n  2. Back to Agent Command Center\n\n  enter continue · esc back · ⌃c quit\n";
+        let ready = "─────\n› Ask Codex to do anything\n─────\n  GPT-6.3 Astra default · /w/p\n  ← for agents · ? for shortcuts\n";
+        assert_eq!(hit(&codex, login), (true, false));
+        assert_eq!(hit(&codex, trust), (true, false));
+        assert_eq!(hit(&codex, ready), (false, true));
+        // 回答里引用了这句话，后面还有别的：不算弹框。
+        assert!(!hit(&codex, &format!("  Press enter to continue\n{ready}")).0);
+
+        let claude = Profile::builtin("claude").unwrap();
+        let login = " Select login method:\n\n ❯ 1. Claude account with subscription · Individual, Team, or Enterprise\n\n   2. Anthropic Console account · API usage billing\n";
+        assert!(!hit(&claude, login).1);
+        assert!(hit(&claude, "❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n").1);
+    }
+
+    #[test]
+    fn signed_in_asks_the_command_or_says_it_does_not_know() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let run = |c: &[String]| {
+            asked.borrow_mut().push(c.join(" "));
+            Some(false)
+        };
+        assert_eq!(Profile::builtin("claude").unwrap().signed_in(&run), Some(false));
+        assert_eq!(Profile::builtin("codex").unwrap().signed_in(&run), Some(false));
+        assert_eq!(Profile::builtin("opencode").unwrap().signed_in(&run), None);
+        assert_eq!(*asked.borrow(), ["claude auth status", "codex login status"]);
     }
 
     #[test]

@@ -29,7 +29,7 @@ error_pattern = "API Error|Connection closed mid-response"
 # 和 `Enter to select · Esc to go back`（2026-11-26）。锚在**整屏最后一行
 # 非空行**（`\z`）——agent 回答里引用这句、哪怕独占一行，下面也还压着输入框
 # 和底栏，不能把会话判成「等你回答」。
-ask_pattern = '(?m)^\s*(?:Enter to confirm · Esc to cancel|Enter to select · (?:↑/↓ to navigate · )?Esc to (?:cancel|go back)|↑/↓ to navigate · enter to continue(?: · ctrl\+t to (?:disable|enable) highlighting)?)\s*\z'
+ask_pattern = '(?im)^\s*(?:Enter to confirm · Esc to cancel|Enter to select · (?:↑/↓ to navigate · )?Esc to (?:cancel|go back)|↑/↓ to navigate · enter to continue(?: · ctrl\+t to (?:disable|enable) highlighting)?)\s*\z'
 # 看板 activity 那一列要丢掉的底栏噪音（见 `profile.rs::Profile::activity_noise`）。
 # 每条整段匹配一段 ` · ` 切开的文字（开头的 `⏵⏵`、`←` 这类符号去掉后再比一次）。都是本机真实看板上抄下来的（claude 2.1.33x，
 # 2026-11-26）：空闲时整行就是这些，干活时夹在中间的 `1 shell` 才是有用的那段。
@@ -85,3 +85,12 @@ url = "https://api.moonshot.cn/anthropic/v1/messages"
 [api]
 base_url = "https://api.moonshot.cn/anthropic"
 wire = "anthropic"
+
+# 字段名出自官方文档 https://platform.kimi.com/docs/api/balance （2027-01-01 查），单位是元。
+[quota]
+source = "http"
+url = "https://api.moonshot.cn/v1/users/me/balance"
+
+[[quota.balance]]
+path = "data.available_balance"
+currency = "CNY"

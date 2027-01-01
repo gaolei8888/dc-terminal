@@ -35,6 +35,7 @@ mod live;
 mod pair_view;
 mod phone;
 mod pick;
+mod quota;
 mod secret;
 mod settings_view;
 mod web;
@@ -858,8 +859,10 @@ pub fn run(
         live::poll_status(&mut app, std::time::Instant::now());
         // 多电脑现状：后台线程问、这里收，绘制路径上不发请求（见 `computers`）。
         computers::poll(&mut app, std::time::Instant::now());
+        quota::poll(&mut app, std::time::Instant::now());
         // dct 是不是正在准备重启——每一屏都要，同 `live::poll_status`。
         poll_drain(&mut app, std::time::Instant::now());
+        poll_task_news(&mut app, std::time::Instant::now());
         // 别的电脑：起停后台线程、告诉它们在看哪几个、收它们的消息；这台
         // 被谁操作着。每一屏都要——会话底栏也亮在场提示。
         poll_remote(&mut app, std::time::Instant::now());
@@ -2709,6 +2712,36 @@ fn poll_drain(app: &mut App, now: std::time::Instant) {
     );
 }
 
+/// 多久取一次派活的消息。
+const TASK_NEWS_EVERY: Duration = Duration::from_secs(2);
+
+/// 派活的消息说在底栏。**取走就没有第二份**，所以只在看得见的时候取：人在会话里、
+/// 底栏上还有别的话、正在直播（横幅会盖住它），都先留在后台。
+fn can_say_task_news(app: &App) -> bool {
+    app.connected
+        && app.message.text.is_empty()
+        && !matches!(app.view, View::Attached(_))
+        && !live::is_live(&app.live)
+}
+
+fn poll_task_news(app: &mut App, now: std::time::Instant) {
+    if !can_say_task_news(app) {
+        return;
+    }
+    if app
+        .task_news_last_fetch
+        .is_some_and(|t| now.saturating_duration_since(t) < TASK_NEWS_EVERY)
+    {
+        return;
+    }
+    app.task_news_last_fetch = Some(now);
+    if let Ok(Response::TaskNews(news)) = app.client().and_then(|c| c.call(Request::TaskNews)) {
+        if !news.is_empty() {
+            app.message = news.join(" · ").replace('\n', " ").into();
+        }
+    }
+}
+
 /// 多久问一次本机的「远程操作」开关和在场名单。本机调用，便宜；在场窗口是
 /// 10 秒，3 秒一问够让提示跟得上。
 const REMOTE_POLL_EVERY: Duration = Duration::from_secs(3);
@@ -4100,6 +4133,8 @@ is_agent = true
         env.insert("ENV".to_string(), "/dev/null".to_string());
         env.insert("PS1".to_string(), PROMPT.to_string());
         let test_shell = Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "scroll-test-shell".into(),
             // bash 而不是 sh：见 `sys::testing::bash`。`--norc` 是因为以
             // `bash` 名义起的交互 shell 读 `~/.bashrc` 而不是 `ENV`，不关掉的话
@@ -4129,6 +4164,7 @@ is_agent = true
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         };
@@ -5296,6 +5332,21 @@ is_agent = true
 
     /// 底栏要写着「我在哪个项目」——而那个项目就是光标所在的那个组，
     /// 不再是一个可以跟屏幕上的列表对不上的字段。
+    #[test]
+    fn task_news_is_fetched_only_when_it_will_be_seen() {
+        let (mut app, _d) = App::test_app();
+        app.connected = true;
+        assert!(can_say_task_news(&app));
+        app.message = "别的话".into();
+        assert!(!can_say_task_news(&app));
+        app.message = "".into();
+        app.view = View::Attached(1);
+        assert!(!can_say_task_news(&app), "会话里的底栏是给 agent 那一屏用的");
+        app.view = View::Board;
+        app.live.id = "x".into();
+        assert!(!can_say_task_news(&app));
+    }
+
     #[test]
     fn bottom_bar_shows_current_project() {
         use ratatui::backend::TestBackend;

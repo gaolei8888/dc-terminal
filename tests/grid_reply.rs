@@ -52,6 +52,8 @@ fn test_shell_profile() -> Profile {
     env.insert("ENV".to_string(), "/dev/null".to_string());
     env.insert("PS1".to_string(), PROMPT.to_string());
     Profile {
+        ready_pattern: None,
+        login_check: vec![],
         name: TEST_SHELL_PROFILE.into(),
         // bash 而不是 sh：Debian/Ubuntu 的 `/bin/sh` 是 dash，见到 `--noediting`
         // 就报 "Illegal option" 退出——macOS 上 `/bin/sh` 恰好是 bash，所以这条
@@ -82,6 +84,7 @@ fn test_shell_profile() -> Profile {
         conversation_file: Default::default(),
         conversation_file_key: Default::default(),
         note_args: Default::default(),
+        quota: None,
         pairable: false,
         backend_only: false,
     }

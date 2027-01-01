@@ -33,6 +33,8 @@ pub mod net;
 pub mod remote;
 pub mod remote_host;
 pub mod store;
+pub mod task;
+pub mod task_cli;
 
 /// 中转的默认地址。`~/.dct/config.toml` 里 `[mesh] relay = "…"` 可以改。
 ///
@@ -184,6 +186,22 @@ pub struct Mesh {
     /// SHA-256，不存码本身）。同一个码只送一次：再敲就直接说已作废，中转
     /// 冒充发邀请的那台，每个码也只换得到一次猜的机会。只在内存里。
     pub(crate) spent_codes: Vec<[u8; 32]>,
+    /// 派出去的、收到的活（`task` 模块）。改它一律走 `commit_tasks`：先落盘再换。
+    tasks: task::Book,
+    /// 任务记录坏了，被挪到了这里。
+    tasks_damaged: Option<std::path::PathBuf>,
+    /// 任务记录读不了（更新的 dct 写的，或者磁盘出错）：派活先停用，别的照常。
+    tasks_locked: Option<std::path::PathBuf>,
+    /// 回绝过的任务，见 `task::auto::Refused`。
+    refused_tasks: std::collections::VecDeque<task::auto::Refused>,
+    /// 为任务开过会话（或者没开起来）、还没存下的，见 `task::auto::open_tick`。
+    opened_tasks: HashMap<(String, String), Result<u32, String>>,
+    /// 正在挑电脑的任务编号。
+    placing: std::collections::HashSet<String>,
+    /// 做着活的电脑连着几次没回音。
+    missed: HashMap<String, u32>,
+    /// 会话从什么时候起一直闲着（unix 秒），催活用。
+    idle_since: HashMap<u32, u64>,
 }
 
 impl Mesh {
@@ -234,6 +252,14 @@ impl Mesh {
             invite_seq: 0,
             outbox: Vec::new(),
             spent_codes: Vec::new(),
+            tasks: Default::default(),
+            tasks_damaged: None,
+            tasks_locked: None,
+            refused_tasks: Default::default(),
+            opened_tasks: HashMap::new(),
+            placing: Default::default(),
+            missed: HashMap::new(),
+            idle_since: HashMap::new(),
         }
     }
 
@@ -242,7 +268,13 @@ impl Mesh {
         let keys = store.load_or_create_keys(&os_rand)?;
         let name = store.name()?;
         let roster = store.roster()?;
+        // 读不了只停派活这一样：留言、远程操作不该跟着一起没了。
+        let (tasks, damaged, locked) = match store.load_tasks() {
+            Ok((t, d)) => (t, d, None),
+            Err(_) => (Default::default(), None, Some(store.tasks_path())),
+        };
         let mut m = Mesh::new(keys, name, roster);
+        (m.tasks, m.tasks_damaged, m.tasks_locked) = (tasks, damaged, locked);
         m.auto_name = !store.has_chosen_name();
         Ok(m.with_store(store))
     }
@@ -493,6 +525,9 @@ impl Mesh {
             // 答复只该作为 `ask` 的回信回来；从轮询里进来的是对方超时之后才
             // 到的那一封，丢掉、不回（同 `Receipt`）。
             Kind::RemoteReply => Step::Done(None),
+            // 收活只是记下来，敲进会话由投递线程做，所以当场就能答。
+            Kind::Task => Step::Done(self.take_task_message(&m)),
+            Kind::TaskReply => Step::Done(None),
         }
     }
 
@@ -552,9 +587,18 @@ pub fn worst_case(req: &crate::proto::Request) -> Option<std::time::Duration> {
         }
         // 并排广播新名单，再看一眼现状。
         R::MeshRemove { .. } | R::MeshRename { .. } => call + call,
-        R::MeshPeers => call + deliver::STATUS_ASK_TIMEOUT,
+        // 有人报的数字旧就再问一轮。
+        R::MeshPeers => (call + deliver::STATUS_ASK_TIMEOUT) * 2 + deliver::REASK_AFTER,
         // 中转回 `Busy` 时换个 id 再问一次。
         R::MeshSend { .. } => deliver::SEND_ASK_TIMEOUT * 2,
+        R::TaskSend { .. } => deliver::SEND_ASK_TIMEOUT,
+        // 并排探问一轮，再送出去。被抢先换下一台的话会更长，少见。
+        R::TaskNew { .. } => {
+            call * REMOTE_CALL_ATTEMPTS as u32
+                + std::time::Duration::from_secs(2)
+                + deliver::SEND_ASK_TIMEOUT
+        }
+        R::TaskNews | R::TaskList | R::TaskCancel { .. } | R::TaskDone { .. } => call,
         // 最多问 `REMOTE_CALL_ATTEMPTS` 次，每次 `CALL_TIMEOUT`；封信、拆信
         // 只在本机做，留一点余量。看板那边等 30 秒（`Client::call_within`），
         // 必须比这个长。

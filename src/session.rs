@@ -658,6 +658,17 @@ struct Session {
     error_re: Option<regex::Regex>,
     /// 弹框等人时屏幕上一定有的串（profile 的 `ask_pattern`），见 `classify`。
     ask_re: Option<regex::Regex>,
+    /// 新会话的输入框出来了（profile 的 `ready_pattern`），见 `at_input`。
+    ready_re: Option<regex::Regex>,
+    /// 这个会话是哪个派来的任务开的。带着它的会话不能再派任务，所以跟着
+    /// `last-sessions.toml` 走，重启接回来还在。
+    task: Option<String>,
+    /// 任务还没完（或者完了、用户还没接着用）：平常的通知不发，见 `maybe_notify`。
+    muted: bool,
+    /// 任务结束了：用户再说一句话就不再静音。
+    task_over: bool,
+    /// 输入框从什么时候起一直看得见（只给派来的任务记），见 `at_input`。
+    box_since: Option<Instant>,
     /// profile 的 `activity_noise`，同上在 `create()` 里编译一次。`list()`
     /// 拿它洗掉看板 activity 那一列里的底栏噪音（`clean_activity`）。
     noise_re: Vec<regex::Regex>,
@@ -753,6 +764,10 @@ struct Session {
     quiet_since: Instant,
     screen_hash: u64,
 }
+
+/// 新会话的输入框要连着看见这么久，才把派来的任务送进去。codex 先画输入框，
+/// 一秒多之后才换成信任文件夹的画面（0.180 实测），慢的电脑上隔得更久。
+const BOX_STEADY: Duration = Duration::from_secs(5);
 
 /// 刚起来的会话，至少等这么久才替用户往里打字。
 const TYPE_AFTER_SPAWN: Duration = Duration::from_secs(5);
@@ -858,6 +873,8 @@ pub struct SessionManager {
     /// 替用户打字前要等的那三段时间（起来多久、连续空闲多久、屏幕多久没动），
     /// 见 `ready_for_keys`。只有测试会改它。
     type_waits: Mutex<(Duration, Duration, Duration)>,
+    /// 「输入框连着看见了多久」用的钟；测试换成自己拨的。
+    box_clock: Mutex<Arc<dyn Fn() -> Instant + Send + Sync>>,
     /// 这一次开机的编号，每次启动都不同（`Request::Instance`）。
     instance: u64,
     /// 刚重启、还在后台一个个接回上次的会话。这期间不接受再一次重启。
@@ -942,6 +959,22 @@ impl Default for SessionManager {
 /// 先发回车、快照在后台补上。
 const ENTER_CHECKPOINT_WAIT: Duration = Duration::from_millis(300);
 
+impl Session {
+    /// 此刻屏幕上是输入框：没有弹框，也没在忙、没报错。
+    fn box_shown(&self) -> bool {
+        let Some(ready) = &self.ready_re else { return false };
+        let text = self.pty.screen_text();
+        let state = classify(
+            &text,
+            self.error_re.as_ref(),
+            self.ask_re.as_ref(),
+            self.busy_re.as_ref(),
+            self.idle_re.as_ref(),
+        );
+        ready.is_match(&text) && matches!(state, None | Some(SessionState::Idle))
+    }
+}
+
 impl SessionManager {
     /// 开/关「准备重启」状态，见 `draining` 字段。
     pub fn set_draining(&self, on: bool) {
@@ -984,6 +1017,11 @@ impl SessionManager {
         recover(self.machine_name.lock()).clone()
     }
 
+    /// dct 说给 agent 的话用哪种语言。
+    pub fn agent_lang(&self) -> crate::i18n::Lang {
+        *recover(self.agent_lang.lock())
+    }
+
     /// 那段说明用哪种语言，见 `agent_lang` 字段。
     pub fn set_agent_lang(&self, lang: crate::i18n::Lang) {
         *recover(self.agent_lang.lock()) = lang;
@@ -995,12 +1033,23 @@ impl SessionManager {
         *recover(self.type_waits.lock()) = (spawn, idle, quiet);
     }
 
+    #[cfg(test)]
+    pub fn set_box_clock_for_test(&self, c: Arc<dyn Fn() -> Instant + Send + Sync>) {
+        *recover(self.box_clock.lock()) = c;
+    }
+
+    fn box_now(&self) -> Instant {
+        let c = recover(self.box_clock.lock()).clone();
+        c()
+    }
+
     pub fn new() -> Self {
         SessionManager {
             next_id: AtomicU32::new(1),
             draining: AtomicBool::new(false),
             last_sessions_frozen: Mutex::new(false),
             type_waits: Mutex::new((TYPE_AFTER_SPAWN, TYPE_AFTER_IDLE, TYPE_AFTER_QUIET)),
+            box_clock: Mutex::new(Arc::new(Instant::now)),
             instance: new_instance_id(),
             restoring: AtomicBool::new(false),
             resume_watching: AtomicBool::new(false),
@@ -1135,6 +1184,36 @@ impl SessionManager {
     /// dct 的家目录；没装过（单元测试默认）就是 `None`。
     pub fn dct_home(&self) -> Option<PathBuf> {
         recover(self.pair_models_home.lock()).clone()
+    }
+
+    /// 让这个会话的 agent 顺手把额度交过来的参数，见 `quota::hook`。profile 没
+    /// 声明、不知道 dct 家目录（单元测试）、在 Windows 上（命令要过一层 shell，
+    /// 没测过）都是空的。
+    fn quota_args(
+        &self,
+        profile: &Profile,
+        command: &[String],
+        env: &std::collections::BTreeMap<String, String>,
+        dir: &Path,
+    ) -> Vec<String> {
+        use crate::quota::{hook, rule::{QuotaRule, QuotaSpec}};
+        let Some(QuotaSpec::Rule(QuotaRule::Statusline { args })) = &profile.quota else {
+            return Vec::new();
+        };
+        let (Some(home), Ok(exe)) = (self.dct_home(), crate::daemon::own_exe()) else {
+            return Vec::new();
+        };
+        if cfg!(windows) {
+            return Vec::new();
+        }
+        let user_home = crate::sys::home();
+        let config = env
+            .get("CLAUDE_CONFIG_DIR")
+            .cloned()
+            .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok());
+        let config = hook::config_dir(config, user_home.as_deref());
+        let user = hook::user_statusline(config.as_deref(), dir, user_home.as_deref());
+        hook::session_args(args, command, &profile.name, &exe, &home, user)
     }
 
     /// 把自带运行时重新挂一遍守护进程的 PATH。
@@ -1348,6 +1427,7 @@ impl SessionManager {
                     restart_initiator: marks.initiator == Some(s.id),
                     held_messages: marks.held.get(&s.id).cloned().unwrap_or_default(),
                     unused: !s.submitted,
+                    task: s.task.clone(),
                 })
             })
             .collect();
@@ -1386,7 +1466,7 @@ impl SessionManager {
         secret: Option<&str>,
         profiles: &[Profile],
     ) -> Result<u32> {
-        self.create_inner(dir, profile_name, secret, profiles, false, None, None, None)
+        self.create_inner(dir, profile_name, secret, profiles, false, None, None, None, None)
     }
 
     /// `create()` 的姐妹方法：多一个 `resume` 开关，守护进程重启后恢复
@@ -1440,7 +1520,51 @@ impl SessionManager {
             restore_tag,
             conversation,
             None,
+            None,
         )
+    }
+
+    /// 给派来的任务开一个新会话。key 在会话出现在名册上的同一刻就带着。
+    pub fn create_for_task(
+        &self,
+        dir: &Path,
+        profile_name: &str,
+        secret: Option<&str>,
+        profiles: &[Profile],
+        task: &str,
+    ) -> Result<u32> {
+        self.create_inner(
+            dir, profile_name, secret, profiles, false, None, None, None, Some(task),
+        )
+    }
+
+    /// 这个会话是哪个派来的任务开的（任务的 key）。
+    pub fn task_of(&self, id: u32) -> Option<String> {
+        self.with_session(id, |s| Ok(s.task.clone())).ok().flatten()
+    }
+
+    /// 新会话的输入框连着看见了 [`BOX_STEADY`]，此刻还在，而且现在能替人打字。
+    /// 没写 `ready_pattern` 的 agent 永远是「不」。
+    pub fn at_input(&self, id: u32) -> bool {
+        let now = self.box_now();
+        let steady = self
+            .with_session(id, |s| {
+                // 画面现看，不信上一拍的：可能刚换成信任文件夹的画面。
+                if !s.box_shown() {
+                    s.box_since = None;
+                }
+                Ok(s.box_since.is_some_and(|t| now.saturating_duration_since(t) >= BOX_STEADY))
+            })
+            .unwrap_or(false);
+        steady && self.ready_for_keys(id)
+    }
+
+    /// 派来的任务结束了。用户再跟这个会话说话，它就是个平常的会话，通知照发。
+    pub fn task_over(&self, id: u32) {
+        let _ = self.with_session(id, |s| {
+            s.task_over = true;
+            Ok(())
+        });
     }
 
     /// 同 `create_resuming`，另外尽量沿用记下来的会话编号 `want_id`（重启前
@@ -1459,6 +1583,25 @@ impl SessionManager {
         conversation: Option<&str>,
         want_id: Option<u32>,
     ) -> Result<u32> {
+        self.restore_tasked(
+            dir, profile_name, secret, profiles, resume, restore_tag, conversation, want_id, None,
+        )
+    }
+
+    /// 同 `restore`，另外把派来的任务的 key 带回去。
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_tasked(
+        &self,
+        dir: &Path,
+        profile_name: &str,
+        secret: Option<&str>,
+        profiles: &[Profile],
+        resume: bool,
+        restore_tag: Option<&str>,
+        conversation: Option<&str>,
+        want_id: Option<u32>,
+        task: Option<&str>,
+    ) -> Result<u32> {
         self.create_inner(
             dir,
             profile_name,
@@ -1468,6 +1611,7 @@ impl SessionManager {
             restore_tag,
             conversation,
             want_id,
+            task,
         )
     }
 
@@ -1550,6 +1694,7 @@ impl SessionManager {
         restore_tag: Option<&str>,
         conversation: Option<&str>,
         want_id: Option<u32>,
+        task: Option<&str>,
     ) -> Result<u32> {
         let profile = self.resolve_profile(profile_name, profiles)?;
 
@@ -1622,6 +1767,7 @@ impl SessionManager {
         let busy_re = profile.busy_regex()?;
         let error_re = profile.error_regex()?;
         let ask_re = profile.ask_regex()?;
+        let ready_re = profile.ready_regex()?;
         let noise_re = profile.activity_noise_regexes()?;
         let is_agent = profile.is_agent;
 
@@ -1704,6 +1850,8 @@ impl SessionManager {
             }
         }
 
+        command.extend(self.quota_args(&profile, &command, &env, dir));
+
         let pty = PtySession::spawn(&command, &env, dir, 40, 120)?;
 
         // **第一次快照不在这条路上拍。** 它挪到了下面——会话插进 map
@@ -1749,6 +1897,11 @@ impl SessionManager {
             busy_re,
             error_re,
             ask_re,
+            ready_re,
+            task: task.map(str::to_string),
+            muted: task.is_some(),
+            task_over: false,
+            box_since: None,
             noise_re,
             pty,
             explanation_slot: Arc::new(Mutex::new(None)),
@@ -1908,6 +2061,9 @@ impl SessionManager {
                 let mut s = recover(arc.lock());
                 // 回车 = 真的提交了一句话，agent 那边从此有这段对话了。
                 s.submitted = true;
+                if s.task_over {
+                    s.muted = false;
+                }
                 (s.dir.clone(), s.id, s.checkpoints.len(), s.is_agent)
             };
 
@@ -2377,6 +2533,11 @@ impl SessionManager {
             }
             // 两个都没有：状态不动，保持 Unknown
 
+            if s.task.is_some() {
+                let since = s.box_since;
+                s.box_since = s.box_shown().then(|| since.unwrap_or_else(|| self.box_now()));
+            }
+
             // **必须在这里、锁已经松开之后**：`persist_last_sessions` 会
             // 重新遍历 `sessions` 逐个上锁，如果 `s`（这个会话自己的锁）
             // 还没释放就调用，会跟它自己死锁。这也是为什么不能挪到上面
@@ -2404,6 +2565,11 @@ impl SessionManager {
     /// 安静丢掉，不是 tick() 该操心的事。有界、drop-oldest 那一半在
     /// `bridge.rs` 的消费端，见那边 `QUEUE_CAP` 的文档。
     fn maybe_notify(&self, s: &mut Session, kind: EventKind) {
+        // 派来的任务由发起的那台说「完成 / 要你回答」，这里再说一遍就重了。
+        // 任务结束、用户接着用了，就跟平常的会话一样。
+        if s.muted {
+            return;
+        }
         let tx = recover(self.event_tx.lock()).clone();
         if !should_notify(s.is_agent, s.first_input.is_empty(), tx.is_some()) {
             return;
@@ -2792,6 +2958,20 @@ mod tests {
         }
     }
 
+    /// 新版的底栏改成了小写（2027-01-01，claude 2.1.358 实拍）。两种都认，
+    /// 锚在最后一行的规矩不变。
+    #[test]
+    fn the_lower_case_trust_dialog_is_asking_too() {
+        let now = CLAUDE_TRUST_DIALOG
+            .replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel");
+        assert_ne!(now, CLAUDE_TRUST_DIALOG);
+        for name in ["claude", "deepseek", "glm", "kimi", "qwen-api"] {
+            assert_eq!(classify_with(name, &now), Some(SessionState::Asking), "{name}");
+        }
+        let quoted = format!(" enter to confirm · esc to cancel\n{CLAUDE_WAITING_FOR_YOU}");
+        assert_eq!(classify_with("claude", &quoted), Some(SessionState::Idle));
+    }
+
     /// agent 的回答里引用了弹框那句话（比如它在讲这个功能），屏幕底下是正常的
     /// 空闲提示符——不能判成等人。这就是 `ask_pattern` 要整行锚定的原因。
     #[test]
@@ -3072,6 +3252,8 @@ mod tests {
     // 用 cat 冒充 agent：能收输入、不会自己退出
     fn fake_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: true,
@@ -3094,6 +3276,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -3147,6 +3330,8 @@ mod tests {
     // 抢在 Failed 前面。
     fn failing_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "failing".into(),
             command: crate::sys::testing::sh_c("echo BOOM; sleep 5"),
             is_agent: true,
@@ -3169,6 +3354,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -3183,6 +3369,8 @@ mod tests {
     // 自己吐 "READY"，跟用户敲了什么无关。
     fn finishing_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "finishing".into(),
             command: crate::sys::testing::sh_c("sleep 0.2; echo READY; sleep 30"),
             is_agent: true,
@@ -3205,6 +3393,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -3220,6 +3409,8 @@ mod tests {
     // 而老形状还真实存在，那道 `!first_input.is_empty()` 的门就还得留着。
     fn busy_only_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "busy-only".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: true,
@@ -3242,6 +3433,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
             backend_only: false,
         }
@@ -3969,6 +4161,8 @@ mod tests {
         let repo = init_repo();
         let m = SessionManager::new();
         m.register_profile(Profile {
+            ready_pattern: None,
+            login_check: vec![],
             backend_only: false,
             name: "flaky-name-2".into(),
             // 清屏和打 READY 仍然要在同一次 write 里（理由同上一条测试）。
@@ -4012,6 +4206,7 @@ mod tests {
             conversation_file: Default::default(),
             conversation_file_key: Default::default(),
             note_args: Default::default(),
+            quota: None,
             pairable: false,
         });
         m.set_backend(Some(Arc::new(ByScreenTail)));
@@ -6207,6 +6402,31 @@ mod tests {
         assert!(args.contains(&format!("是电脑「Mac 2」上的 {id} 号会话")), "{args}");
     }
 
+    /// 声明了 `[quota] source = "statusline"` 的会话带上指向 `dct quota-hook` 的
+    /// 设置；没声明的一个字都不多。
+    #[cfg(unix)]
+    #[test]
+    fn spawn_adds_the_quota_hook_only_for_profiles_that_declare_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::new();
+        mgr.set_pair_models_home(home.path().to_path_buf());
+        mgr.register_profile(note_probe_profile(
+            "[quota]\nsource = \"statusline\"\nargs = [\"--settings\", \"{settings}\"]",
+        ));
+        let id = mgr.create(tmp.path(), "note-probe", None, &[]).unwrap();
+        let args = probe_args(&mgr, id, tmp.path());
+        assert!(args.contains("[--settings]\n[{\"statusLine\":"), "{args}");
+        assert!(args.contains("quota-hook 'note-probe'"), "{args}");
+        assert!(args.contains(home.path().to_str().unwrap()), "{args}");
+
+        mgr.register_profile(note_probe_profile(""));
+        let other = tempfile::tempdir().unwrap();
+        let id = mgr.create(other.path(), "note-probe", None, &[]).unwrap();
+        let args = probe_args(&mgr, id, other.path());
+        assert!(!args.contains("settings") && !args.contains("quota"), "{args}");
+    }
+
     #[test]
     fn peer_note_names_the_machine_the_address_and_the_session() {
         use crate::i18n::Lang;
@@ -6216,11 +6436,13 @@ mod tests {
         assert!(zh.contains("dct send \"Mac 2/#编号\" \"内容\""), "{zh}");
         assert!(zh.contains("dct ps") && zh.contains("dct peers"), "{zh}");
         assert!(zh.contains("「[来自 …」"), "{zh}");
-        assert_eq!(zh.lines().count(), 6, "{zh}");
+        assert!(zh.contains("dct task \"Mac 2/#编号\"") && zh.contains("dct done"), "{zh}");
+        assert_eq!(zh.lines().count(), 7, "{zh}");
         assert!(en.contains("session 7") && en.contains("\"Mac 2\""), "{en}");
         assert!(en.contains("dct send \"Mac 2/#<number>\""), "{en}");
         assert!(en.contains("[来自 …"), "留言标记两种语言都一样：{en}");
-        assert_eq!(en.lines().count(), 6, "{en}");
+        assert!(en.contains("dct task \"Mac 2/#<number>\"") && en.contains("dct done"), "{en}");
+        assert_eq!(en.lines().count(), 7, "{en}");
         assert_ne!(zh, en);
     }
 
@@ -6453,6 +6675,44 @@ mod tests {
         }
     }
 
+    /// 派来的任务由派活的电脑说话，这里不响；任务结束之后用户接着用，就照常响。
+    #[test]
+    fn a_task_session_wakes_your_phone_only_once_you_take_it_over() {
+        let repo = init_repo();
+        let m = SessionManager::new();
+        m.register_profile(finishing_agent());
+        let (tx, rx) = mpsc::channel();
+        m.set_event_sink(tx);
+        let id = m.create_for_task(repo.path(), "finishing", empty_secrets(), &[], "k").unwrap();
+        let round = |want: bool| {
+            m.with_session(id, |s| {
+                s.state = SessionState::Working;
+                s.last_notified = None;
+                Ok(())
+            })
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                m.tick();
+                if m.list()[0].state == SessionState::Idle {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                sleep(Duration::from_millis(20));
+            }
+            assert_eq!(rx.try_recv().is_ok(), want);
+        };
+        m.send_input(id, "做这件任务").unwrap();
+        m.send_input(id, "").unwrap();
+        round(false);
+        m.task_over(id);
+        round(false); // 交活的那一轮自己收尾，不算
+        m.send_input(id, "再改一下").unwrap();
+        m.send_input(id, "").unwrap();
+        m.task_over(id);
+        round(true);
+    }
+
     /// I1：dct 替用户打字之前，会话要起来够久、终端已经交给 agent（不在行
     /// 模式）、并且连续空闲够久。codex 刚起来时屏幕看着空闲、键盘却还没被它
     /// 接管，那时打进去的回车会变成「换行」或者被吞掉。
@@ -6514,6 +6774,124 @@ mod tests {
         .unwrap();
         mgr.tick();
         assert!(!mgr.ready_for_keys(raw), "刚从忙变闲，还不够久");
+    }
+
+    /// 派来的任务只在输入框真的出来之后才送：屏幕看着空闲、却停在登录或信任
+    /// 文件夹上的，一个字都不能打。没写 `ready_pattern` 的永远不行。
+    #[test]
+    #[cfg(unix)]
+    fn at_input_needs_to_see_the_input_box() {
+        let mk = |name: &str, script: &str, ready: &str| {
+            Profile::from_toml(&crate::sys::testing::toml_with_sh(&format!(
+                r#"
+                name = "{name}"
+                command = ["/bin/sh", "-c", '{script}', "sh"]
+                is_agent = false
+                busy_pattern = "BUSY"
+                {ready}
+                "#
+            )))
+            .unwrap()
+        };
+        let mgr = SessionManager::new();
+        mgr.set_type_waits_for_test(Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let clock = fast_clock(&mgr);
+        let ready = r#"ready_pattern = "BOX""#;
+        mgr.register_profile(mk("login", "stty -icanon; printf LOGIN; cat", ready));
+        mgr.register_profile(mk("plain", "stty -icanon; printf BOX; cat", ""));
+        mgr.register_profile(mk("box", "stty -icanon; printf BOX; cat", ready));
+        let dir = tempfile::tempdir().unwrap();
+        let open = |p: &str| mgr.create_for_task(dir.path(), p, None, &[], p).unwrap();
+        let (login, plain, boxed) = (open("login"), open("plain"), open("box"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !(mgr.at_input(boxed) && mgr.ready_for_keys(login) && mgr.ready_for_keys(plain)) {
+            assert!(Instant::now() < deadline);
+            *clock.lock().unwrap() += Duration::from_secs(1);
+            mgr.tick();
+            sleep(Duration::from_millis(50));
+        }
+        assert!(!mgr.at_input(login));
+        assert!(!mgr.at_input(plain));
+    }
+
+    /// 测试自己拨的钟，只管「输入框连着看见了多久」。
+    #[cfg(unix)]
+    fn fast_clock(mgr: &SessionManager) -> Arc<Mutex<Instant>> {
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let n = now.clone();
+        mgr.set_box_clock_for_test(Arc::new(move || *n.lock().unwrap()));
+        now
+    }
+
+    /// codex 先画输入框，一秒多之后才换成信任文件夹的画面（2027-01-01，0.180
+    /// 实测）。要连着看见 5 秒；中间被盖住过，从头算。
+    #[test]
+    #[cfg(unix)]
+    fn the_input_box_must_stay_for_a_while_without_a_break() {
+        let mgr = SessionManager::new();
+        mgr.set_type_waits_for_test(Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        let clock = fast_clock(&mgr);
+        let script = r"stty -icanon -echo; printf BOX; read -r a; printf '\\033[2J\\033[HTRUST'; read -r a; printf '\\033[2J\\033[HBOX'; cat";
+        let p = format!(
+            "name = \"late\"\ncommand = [\"/bin/sh\", \"-c\", \"\"\"{script}\"\"\"]\nready_pattern = \"BOX\"\nidle_pattern = \"BOX\"\nask_pattern = \"TRUST\"\n"
+        );
+        mgr.register_profile(Profile::from_toml(&p).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let id = mgr.create_for_task(dir.path(), "late", None, &[], "k").unwrap();
+        let shows = |want: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !mgr.with_session(id, |s| Ok(s.pty.screen_text())).unwrap().contains(want) {
+                assert!(Instant::now() < deadline, "没等到 {want}");
+                sleep(Duration::from_millis(20));
+            }
+        };
+        let pass = |secs| {
+            for _ in 0..secs {
+                *clock.lock().unwrap() += Duration::from_secs(1);
+                mgr.tick();
+            }
+        };
+        let answer = || {
+            mgr.with_session(id, |s| s.pty.write(b"\n")).unwrap();
+        };
+        shows("BOX");
+        mgr.tick();
+        pass(4);
+        assert!(!mgr.at_input(id), "才 4 秒");
+        answer();
+        shows("TRUST");
+        *clock.lock().unwrap() += Duration::from_secs(10);
+        assert!(!mgr.at_input(id), "还没轮到 tick，也要当场看出来已经换了画面");
+        pass(1);
+        answer();
+        shows("BOX");
+        pass(4);
+        assert!(!mgr.at_input(id), "被盖住过，从头算");
+        pass(3);
+        assert!(mgr.at_input(id));
+    }
+
+    /// 任务的 key 跟着清单走：重启接回来还认得出「这是派出来干活的」。
+    #[test]
+    fn a_task_key_is_written_to_the_list_and_comes_back() {
+        let list = tempfile::tempdir().unwrap().keep().join("last-sessions.toml");
+        let mgr = SessionManager::new();
+        mgr.set_last_sessions_path(list.clone());
+        mgr.register_profile(fake_agent());
+        let repo = init_repo();
+        let id = mgr.create_for_task(repo.path(), "fake", None, &[], "k1").unwrap();
+        assert_eq!(mgr.task_of(id).as_deref(), Some("k1"));
+        let rec = crate::last_sessions::load(&list).remove(0);
+        assert_eq!(rec.task.as_deref(), Some("k1"));
+
+        let again = SessionManager::new();
+        again.register_profile(fake_agent());
+        let back = again
+            .restore_tasked(
+                &rec.dir, &rec.profile, None, &[], false, None, None, rec.id, rec.task.as_deref(),
+            )
+            .unwrap();
+        assert_eq!((back, again.task_of(back).as_deref()), (id, Some("k1")));
     }
 
     /// 停在弹框上等人的会话，dct 永远不替用户往里打字（交接、催停、留言都

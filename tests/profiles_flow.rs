@@ -132,6 +132,8 @@ fn two_projects_each_keep_their_own_agent_over_the_wire() {
     // 用 `cat` 冒充第二个 agent：内置 profile 里只有 `shell` 一定装得上，
     // 而这条测试的全部意义就是**两个不同的名字**。非 agent，所以不要求 git 仓库。
     let fake = Profile {
+        ready_pattern: None,
+        login_check: vec![],
         name: "profiles-flow-fake".into(),
         command: vec![common::posix_tool("cat")],
         is_agent: false,
@@ -154,6 +156,7 @@ fn two_projects_each_keep_their_own_agent_over_the_wire() {
         conversation_file: Default::default(),
         conversation_file_key: Default::default(),
         note_args: Default::default(),
+        quota: None,
         pairable: false,
         backend_only: false,
     };

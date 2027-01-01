@@ -30,7 +30,10 @@ error_pattern = "API Error|Connection closed mid-response"
 # `↑/↓ to navigate · enter to continue · ctrl+t to disable highlighting`（2026-12-26）。锚在**整屏最后一行
 # 非空行**（`\z`）——agent 回答里引用这句、哪怕独占一行，下面也还压着输入框
 # 和底栏，不能把会话判成「等你回答」。
-ask_pattern = '(?m)^\s*(?:Enter to confirm · Esc to cancel|Enter to select · (?:↑/↓ to navigate · )?Esc to (?:cancel|go back)|↑/↓ to navigate · enter to continue(?: · ctrl\+t to (?:disable|enable) highlighting)?)\s*\z'
+ask_pattern = '(?im)^\s*(?:Enter to confirm · Esc to cancel|Enter to select · (?:↑/↓ to navigate · )?Esc to (?:cancel|go back)|↑/↓ to navigate · enter to continue(?: · ctrl\+t to (?:disable|enable) highlighting)?)\s*\z'
+# 派来的任务等看见它才送进去。输入框下面那一行，启动完才画。登录、信任、选颜色几个画面上都没有（2026-12，2.1.358）。
+ready_pattern = "bypass permissions on"
+login_check = ["claude", "auth", "status"]
 # 看板 activity 那一列要丢掉的底栏噪音（见 `profile.rs::Profile::activity_noise`）。
 # 每条整段匹配一段 ` · ` 切开的文字（开头的 `⏵⏵`、`←` 这类符号去掉后再比一次）。都是本机真实看板上抄下来的（claude 2.1.33x，
 # 2026-11-26）：空闲时整行就是这些，干活时夹在中间的 `1 shell` 才是有用的那段。
@@ -81,3 +84,11 @@ en = "Requires Node.js"
 command = ["claude", "-p"]
 # 只在带图时追加：让模型能用 Read 工具读那张临时图片，别的工具一概不放开。
 image_args = ["--allowedTools", "Read"]
+
+# 额度：每次刷新底栏时 claude 把 `rate_limits` 交给 statusLine 命令。
+# 2026-12 用 2.1.358 实测：`--settings` 里的 statusLine 盖过用户自己的那份，
+# 所以 `dct quota-hook` 存完数之后要替用户把他自己的那条跑一遍。
+# 只有 claude 本家写这个：别家套 claude 界面的，这里没有它们的额度。
+[quota]
+source = "statusline"
+args = ["--settings", "{settings}"]

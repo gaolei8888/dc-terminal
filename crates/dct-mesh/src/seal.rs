@@ -45,6 +45,10 @@ pub enum Kind {
     RemoteCall,
     /// 对 `RemoteCall` 的答复（body 见 `ReplyBody`）。
     RemoteReply,
+    /// 派活：派出、回报、取消（body 见 dct 的 `mesh::task::Wire`）。
+    Task,
+    /// 对 `Task` 的答复（body 见 `mesh::task::Ack`）。
+    TaskReply,
 }
 
 /// `from`/`to` 是收发双方的 endpoint，`from_session`/`to_session` 是各自机器
