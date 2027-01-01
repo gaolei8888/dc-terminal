@@ -441,3 +441,185 @@ fn what_another_computer_says_is_cleaned_and_bounded() {
     let why = tidy_refusal(TaskRefusal::Cannot(Why::NoAgent(dirty)));
     assert!(matches!(&why, TaskRefusal::Cannot(Why::NoAgent(a)) if fine(a)), "{why:?}");
 }
+
+/// 收下之后磁盘写不了：会话只开一个，能写了接着往下走。
+#[test]
+fn a_full_disk_after_accepting_opens_only_one_session() {
+    let l = lab();
+    let t = go(&l, "x");
+    let tmp = l.dir.path().join("2").join("tasks.json.tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    for _ in 0..3 {
+        open_tick(&l.b);
+        tick(&l.b);
+    }
+    assert_eq!(opened(&l), 1);
+    std::fs::remove_dir(&tmp).unwrap();
+    run(&l);
+    assert_eq!(opened(&l), 1);
+    assert_eq!(a_view(&l, &t.id).peer, "B/#100");
+
+    // 开不起来也一样：只试一次，原因留到能写的时候。
+    l.b.lock().unwrap().task_cancel(&t.id, None).unwrap_err();
+    l.a.lock().unwrap().task_cancel(&t.id, None).unwrap();
+    run(&l);
+    let t = go(&l, "y");
+    std::fs::create_dir(&tmp).unwrap();
+    *l.ib.fail.lock().unwrap() = Some(Err("没装".into()));
+    open_tick(&l.b);
+    *l.ib.fail.lock().unwrap() = None;
+    open_tick(&l.b);
+    assert_eq!(opened(&l), 1);
+    std::fs::remove_dir(&tmp).unwrap();
+    run(&l);
+    assert_eq!(a_view(&l, &t.id).result.as_deref(), Some("没装"));
+}
+
+/// 会话开好了、话还没送进去，开关关了：不送，开出来的会话也停掉。
+#[test]
+fn turning_the_switch_off_before_the_text_goes_in_stops_it() {
+    let l = lab();
+    let t = go(&l, "x");
+    run(&l);
+    switch(&l, false);
+    box_up(&l, 100);
+    run(&l);
+    assert!(texts(&l.ib).is_empty());
+    assert_eq!(a_view(&l, &t.id).state, TaskState::Failed(TaskFail::NotOpened));
+    assert_eq!(*l.ib.stopped.lock().unwrap(), [100]);
+
+    // 挑好了、正要敲的那一刻关的，也不送。
+    switch(&l, true);
+    let t = go(&l, "y");
+    run(&l);
+    let (n, store) = (AtomicUsize::new(0), l.dir.path().join("2"));
+    *l.ib.on_at_input.lock().unwrap() = Some(Arc::new(move |_| {
+        if n.fetch_add(1, SeqCst) == 1 {
+            Store::at(store.clone()).set_remote_control(false).unwrap();
+        }
+        true
+    }));
+    run(&l);
+    assert!(texts(&l.ib).is_empty());
+    assert_eq!(a_view(&l, &t.id).state, TaskState::Failed(TaskFail::NotOpened));
+}
+
+/// 开关关了之后，催活那一句也不往里送。
+#[test]
+fn no_reminder_is_typed_once_the_switch_is_off() {
+    let l = lab();
+    go(&l, "x");
+    run(&l);
+    box_up(&l, 100);
+    run(&l);
+    assert_eq!(texts(&l.ib).len(), 1);
+    switch(&l, false);
+    l.ib.set_state(100, SessionState::Idle);
+    wait(&l, 420);
+    assert_eq!(texts(&l.ib).len(), 1);
+}
+
+/// 挑的时候输入框还在，正要敲时换成了信任文件夹的画面：不敲，等它回来敲一次。
+#[test]
+fn the_input_box_is_checked_again_right_before_typing() {
+    let l = lab();
+    let t = go(&l, "x");
+    run(&l);
+    let n = AtomicUsize::new(0);
+    *l.ib.on_at_input.lock().unwrap() = Some(Arc::new(move |_| n.fetch_add(1, SeqCst) == 0));
+    run(&l);
+    assert!(texts(&l.ib).is_empty());
+    assert_eq!(a_view(&l, &t.id).state, TaskState::Queued);
+    *l.ib.on_at_input.lock().unwrap() = None;
+    box_up(&l, 100);
+    run(&l);
+    assert_eq!(texts(&l.ib).len(), 1);
+}
+
+/// 收下之后、开之前，派活的电脑被移出组：不开。
+#[test]
+fn a_computer_removed_before_opening_gets_no_session() {
+    let l = lab();
+    go(&l, "x");
+    let a = l.a.lock().unwrap().endpoint().to_string();
+    l.b.lock().unwrap().roster.as_mut().unwrap().roster.members.retain(|m| m.endpoint != a);
+    run(&l);
+    assert_eq!(opened(&l), 0);
+}
+
+/// 停会话认的是身上的 key，不是编号；敲字也一样。
+#[test]
+fn a_reused_number_is_neither_stopped_nor_typed_into() {
+    let l = lab();
+    let t = go(&l, "x");
+    run(&l);
+    l.ib.tagged.lock().unwrap().clear();
+    box_up(&l, 100);
+    run(&l);
+    assert!(texts(&l.ib).is_empty(), "这个编号现在是别人的会话");
+    assert_eq!(a_view(&l, &t.id).state, TaskState::Failed(TaskFail::SessionClosed));
+    // 停的那一刻编号已经换了人。
+    l.b.lock().unwrap().tasks.received[0].tell_cancel = true;
+    open_tick(&l.b);
+    assert!(l.ib.stopped.lock().unwrap().is_empty());
+}
+
+/// 任务结束了，就告诉会话那边：用户接着用它的话，通知照常。
+#[test]
+fn a_finished_tasks_session_gets_its_notices_back() {
+    let l = lab();
+    let t = go(&l, "x");
+    run(&l);
+    box_up(&l, 100);
+    run(&l);
+    assert!(l.ib.over.lock().unwrap().is_empty());
+    l.b.lock().unwrap().task_done(&t.id, "ok", false, Some(100)).unwrap();
+    run(&l);
+    assert!(l.ib.over.lock().unwrap().contains(&100));
+}
+
+/// 找项目文件夹要看磁盘（断了的网络盘能卡很久），看屏幕也慢：都不攥着锁。
+#[test]
+fn slow_questions_are_asked_without_the_lock() {
+    let l = lab();
+    l.ia.projects.lock().unwrap().push("/w/proj".into());
+    let held = Arc::new(AtomicUsize::new(0));
+    for (m, i) in [(&l.a, &l.ia), (&l.b, &l.ib)] {
+        let (m, h) = (m.clone(), held.clone());
+        let look = move || {
+            if m.try_lock().is_err() {
+                h.fetch_add(1, SeqCst);
+            }
+        };
+        let look2 = look.clone();
+        *i.on_find.lock().unwrap() = Some(Arc::new(look));
+        *i.on_at_input.lock().unwrap() = Some(Arc::new(move |_| {
+            look2();
+            true
+        }));
+    }
+    for on in ["A", "B"] {
+        let need = Need { on: Some(on.into()), ..Need::default() };
+        create(&l.a, &l.na, "x", "proj", need, 7200, None).unwrap();
+        run(&l);
+    }
+    assert_eq!((texts(&l.ia).len(), texts(&l.ib).len()), (1, 1));
+    assert_eq!(held.load(SeqCst), 0);
+}
+
+/// 派了一个多星期的活，现在才取消：照样要告诉做活的那台。
+#[test]
+fn cancelling_an_old_task_still_reaches_the_other_computer() {
+    let l = lab();
+    let t = go(&l, "x");
+    run(&l);
+    box_up(&l, 100);
+    run(&l);
+    l.pass(8 * 24 * 3600);
+    l.online(&l.b, false);
+    l.a.lock().unwrap().task_cancel(&t.id, None).unwrap();
+    run(&l);
+    l.online(&l.b, true);
+    run(&l);
+    assert_eq!(*l.ib.stopped.lock().unwrap(), [100]);
+}

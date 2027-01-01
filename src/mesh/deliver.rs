@@ -349,7 +349,13 @@ pub trait Inbox: Send + Sync {
         let _ = project;
         Default::default()
     }
-    /// 名字对得上的项目文件夹。
+    /// 有没有叫这个名字的项目。**在 `Mesh` 锁里调：只看名单，不碰磁盘。**
+    fn knows_project(&self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
+    /// 名字对得上、而且文件夹还在的项目。要看磁盘（断了的网络盘能卡很久），
+    /// **不能在 `Mesh` 锁里调**。
     fn find_project(&self, name: &str) -> Option<PathBuf> {
         let _ = name;
         None
@@ -369,6 +375,10 @@ pub trait Inbox: Send + Sync {
         false
     }
     fn stop_session(&self, id: u32) {
+        let _ = id;
+    }
+    /// 这个会话的任务已经结束了：用户接着用它的话，平常的通知该恢复。每一拍都会说。
+    fn task_over(&self, id: u32) {
         let _ = id;
     }
     /// dct 说给 agent、说给用户的话用哪种语言。
@@ -630,7 +640,7 @@ impl Mesh {
         out
     }
 
-    fn is_member(&self, endpoint: &str) -> bool {
+    pub(super) fn is_member(&self, endpoint: &str) -> bool {
         self.roster
             .as_ref()
             .is_some_and(|r| r.roster.member(endpoint).is_some())
@@ -1051,7 +1061,14 @@ pub mod testing {
         /// 输入框出来了的会话。
         pub at_input: Mutex<HashSet<u32>>,
         pub stopped: Mutex<Vec<u32>>,
+        pub over: Mutex<HashSet<u32>>,
+        /// 有值就由它答 `at_input`。
+        pub on_at_input: Mutex<Option<OnAtInput>>,
+        /// `find_project` 要看磁盘：测试在这里查锁放了没有。
+        pub on_find: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     }
+
+    type OnAtInput = Arc<dyn Fn(u32) -> bool + Send + Sync>;
 
     type OnRemote = Arc<dyn Fn(&crate::proto::Request) + Send + Sync>;
 
@@ -1132,15 +1149,23 @@ pub mod testing {
 
         fn offer(&self, project: &str) -> crate::mesh::task::choose::Offer {
             use crate::mesh::task::{auto::busy_in, choose::Offer};
-            let dir = self.find_project(project).map(|d| d.to_string_lossy().into_owned());
             Offer {
-                has_project: dir.is_some(),
-                project_busy: dir.is_some_and(|d| busy_in(&self.sessions(), &d)),
+                has_project: self.find_project(project).is_some(),
+                project_busy: busy_in(&self.sessions(), project),
                 ..self.offer.lock().unwrap().clone()
             }
         }
 
+        fn knows_project(&self, name: &str) -> bool {
+            let all = self.projects.lock().unwrap();
+            all.iter().any(|d| crate::mesh::task::auto::project_of(d) == name)
+        }
+
         fn find_project(&self, name: &str) -> Option<PathBuf> {
+            let f = self.on_find.lock().unwrap().clone();
+            if let Some(f) = f {
+                f();
+            }
             let all = self.projects.lock().unwrap();
             let hit = |d: &&String| crate::mesh::task::auto::project_of(d) == name;
             all.iter().find(hit).map(PathBuf::from)
@@ -1161,12 +1186,20 @@ pub mod testing {
         }
 
         fn at_input(&self, id: u32) -> bool {
+            let f = self.on_at_input.lock().unwrap().clone();
+            if let Some(f) = f {
+                return f(id);
+            }
             self.at_input.lock().unwrap().contains(&id)
         }
 
         fn stop_session(&self, id: u32) {
             self.stopped.lock().unwrap().push(id);
             self.set_state(id, SessionState::Stopped);
+        }
+
+        fn task_over(&self, id: u32) {
+            self.over.lock().unwrap().insert(id);
         }
 
         /// 不做授权判定（那是守护进程实现的事，在 `daemon` 里测）；只记账、

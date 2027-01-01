@@ -85,6 +85,9 @@ struct Sent {
     result: Option<String>,
     overdue: bool,
     cancel_owed: bool,
+    /// 什么时候取消的。
+    #[serde(default)]
+    cancelled_at: u64,
     /// 结果要敲给派活的会话。
     tell_result: bool,
     /// 超时要敲给派活的会话。
@@ -230,8 +233,17 @@ enum Ack {
 /// 一件「往会话里敲字」。
 struct Job {
     session: u32,
+    /// 这句话要敲进为哪台电脑的任务新开的会话：敲之前再看一眼还让不让。
+    guest: Option<String>,
     text: String,
     what: What,
+}
+
+/// 锁外先看好的：为任务开的会话，和其中输入框看得见了的。
+#[derive(Default)]
+struct Seen {
+    at_input: HashSet<u32>,
+    tagged: Vec<(u32, String)>,
 }
 
 enum What {
@@ -342,9 +354,11 @@ impl Mesh {
         if s.state != TaskState::Cancelled && s.state.is_final() {
             return Err(MeshProblem::TaskClosed);
         }
+        let now = (self.clock)();
         let done = self.commit_tasks(|b| {
             let s = b.sent.iter_mut().find(|s| s.id == id)?;
             if s.state != TaskState::Cancelled {
+                s.cancelled_at = now;
                 s.state = TaskState::Cancelled;
                 // 还没挑中谁，就没有谁要通知。
                 s.cancel_owed = !s.to.is_empty();
@@ -638,8 +652,8 @@ impl Mesh {
     }
 
     /// 投递线程的一拍，锁里那一半：收拾一遍记录，挑出此刻能敲的（每个会话
-    /// 最多一件），标成正在敲。`at_input` = 新开的会话里，输入框看得见了的。
-    fn plan_tasks(&mut self, at_input: &HashSet<u32>) -> Vec<Job> {
+    /// 最多一件），标成正在敲。
+    fn plan_tasks(&mut self, seen: &Seen) -> Vec<Job> {
         let Some(inbox) = self.inbox.clone() else {
             return Vec::new();
         };
@@ -689,16 +703,39 @@ impl Mesh {
             .collect();
         let (in_flight, idle) = (self.in_flight.clone(), self.idle_since.clone());
         let lang = inbox.lang();
+        // 开关关了（或者人已经不在组里）的那几台。
+        let opened = self.tasks.received.iter().filter(|r| r.open.is_some());
+        let barred: HashSet<String> = opened
+            .filter(|r| !r.state.is_final() && !self.lets_in(&r.from))
+            .map(|r| r.from.clone())
+            .collect();
         let planned = self.commit_tasks(|b| {
-            tidy(b, &sessions, &gone, &in_flight, now);
+            tidy(b, &sessions, &seen.tagged, &gone, &in_flight, now);
             for r in b.received.iter_mut() {
+                // 会话开了、话还没送进去，开关关了：不做了，开出来的会话停掉。
+                let waits = r.state == TaskState::Queued && !r.typing;
+                if r.open.is_some() && waits && barred.contains(&r.from) {
+                    r.not_opened(&crate::i18n::msg::task_why(lang, &Why::SwitchOff));
+                    r.tell_cancel = r.seat.id != 0;
+                }
                 auto::watch(r, &sessions, &idle, now);
             }
-            pick(b, &sessions, &mut taken, &names, &idle, at_input, lang, now)
+            pick(b, &sessions, &mut taken, &names, &idle, seen, &barred, lang, now)
         });
         let jobs = planned.unwrap_or_default();
         self.in_flight.extend(jobs.iter().map(|j| j.session));
         jobs
+    }
+
+    /// 正要敲的那一刻不行了：放回去，下一拍重新看。催活那句不补。
+    fn put_back(&mut self, j: &Job) {
+        self.in_flight.remove(&j.session);
+        let What::Assign { from, id } = &j.what else { return };
+        let _ = self.commit_tasks(|b| {
+            for r in b.received.iter_mut().filter(|r| r.id == *id && r.from == *from) {
+                r.typing = false;
+            }
+        });
     }
 
     fn finish_task_job(&mut self, j: &Job, r: Result<Typed, String>) {
@@ -844,6 +881,7 @@ fn apply(s: &mut Sent, r: &Report, tell: bool) {
 fn tidy(
     b: &mut Book,
     sessions: &[SessionInfo],
+    tagged: &[(u32, String)],
     gone: &HashSet<String>,
     in_flight: &HashSet<u32>,
     now: u64,
@@ -866,7 +904,10 @@ fn tidy(
         }
         // 还没开的当然不在名册上。
         let opening = r.open.as_ref().is_some_and(|o| o.at == 0);
-        if !opening && r.seat.find(sessions).is_none() {
+        // 为它开的会话还要认 key：重启之后同一个编号可能是用户自己的会话。
+        let ours =
+            r.open.is_none() || tagged.contains(&(r.seat.id, auto::key(&r.from, &r.id)));
+        if !opening && !(ours && r.seat.find(sessions).is_some()) {
             r.tell_cancel = false;
             if !r.state.is_final() {
                 r.become_state(TaskState::Failed(TaskFail::SessionClosed));
@@ -895,7 +936,8 @@ fn tidy(
             s.tell_overdue = false;
             s.tell_result = s.from.is_some();
         }
-        if age > GIVE_UP_SECS {
+        // 从取消那一刻算起：派了很久的活现在才取消，照样要送到。
+        if now.saturating_sub(s.cancelled_at.max(s.created_at)) > GIVE_UP_SECS {
             s.cancel_owed = false;
         }
         if !s.state.is_final() && !s.overdue && age >= s.timeout_s {
@@ -950,7 +992,8 @@ fn pick(
     taken: &mut HashSet<u32>,
     names: &HashMap<String, String>,
     idle: &HashMap<u32, u64>,
-    at_input: &HashSet<u32>,
+    seen: &Seen,
+    barred: &HashSet<String>,
     lang: crate::i18n::Lang,
     now: u64,
 ) -> Vec<Job> {
@@ -969,6 +1012,7 @@ fn pick(
             r.tell_cancel = false;
             jobs.push(Job {
                 session: r.seat.id,
+                guest: r.open.as_ref().map(|_| r.from.clone()),
                 text: format!(
                     "{head} {} 的任务 #{} 已取消]\n这件不用做了。手上做到一半的先停下，不用回复。",
                     who(&name(&r.from), &r.from_label),
@@ -983,17 +1027,19 @@ fn pick(
             s.tell_result = false;
             jobs.push(Job {
                 session: s.from.as_ref().map_or(0, |x| x.id),
+                guest: None,
                 text: result_text(s, &name(&s.to)),
                 what: What::Result { id: s.id.clone() },
             });
         }
     }
     for r in b.received.iter_mut() {
-        let shown = r.open.is_none() || at_input.contains(&r.seat.id);
+        let shown = r.open.is_none() || seen.at_input.contains(&r.seat.id);
         if r.state == TaskState::Queued && !r.typing && shown && free(&r.seat) {
             r.typing = true;
             jobs.push(Job {
                 session: r.seat.id,
+                guest: r.open.as_ref().map(|_| r.from.clone()),
                 text: assign_text(r, &name(&r.from), lang),
                 what: What::Assign {
                     from: r.from.clone(),
@@ -1007,6 +1053,7 @@ fn pick(
             s.tell_overdue = false;
             jobs.push(Job {
                 session: s.from.as_ref().map_or(0, |x| x.id),
+                guest: None,
                 text: format!(
                     "{NOTICE_HEAD}：派给 {} 的任务 #{} 超过 {} 还没有结果]\n\
                      任务没有取消，结果来了照样会送到。要看进展：dct task show {}；要问一句就 dct send。",
@@ -1023,11 +1070,13 @@ fn pick(
         let waited = idle
             .get(&r.seat.id)
             .is_some_and(|t| now.saturating_sub((*t).max(r.delivered_at)) >= NUDGE_SECS);
-        if r.state == TaskState::Delivered && !r.nudged && waited && free(&r.seat) {
+        let barred = r.open.is_some() && barred.contains(&r.from);
+        if r.state == TaskState::Delivered && !r.nudged && waited && !barred && free(&r.seat) {
             // 先记上再敲：宁可少催一次，不催两次。
             r.nudged = true;
             jobs.push(Job {
                 session: r.seat.id,
+                guest: r.open.as_ref().map(|_| r.from.clone()),
                 text: nudge_text(r, &name(&r.from)),
                 what: What::Nudge,
             });
@@ -1190,6 +1239,7 @@ impl Mesh {
             result: None,
             overdue: false,
             cancel_owed: false,
+            cancelled_at: 0,
             tell_result: false,
             tell_overdue: false,
             tries: 0,
@@ -1322,10 +1372,13 @@ pub fn tick(mesh: &Mutex<Mesh>) {
         (m.inbox.clone(), opened.map(|r| r.seat.id).collect::<Vec<_>>())
     };
     let Some(seen) = inbox else { return };
-    let at_input: HashSet<u32> = waiting.into_iter().filter(|id| seen.at_input(*id)).collect();
+    let seen = Seen {
+        at_input: waiting.into_iter().filter(|id| seen.at_input(*id)).collect(),
+        tagged: seen.task_sessions(),
+    };
     let (jobs, inbox): (_, Option<Arc<dyn deliver::Inbox>>) = {
         let mut m = lock(mesh);
-        (m.plan_tasks(&at_input), m.inbox.clone())
+        (m.plan_tasks(&seen), m.inbox.clone())
     };
     let Some(inbox) = inbox else {
         return;
@@ -1339,6 +1392,15 @@ pub fn tick(mesh: &Mutex<Mesh>) {
         })
         .collect();
     for (j, guard) in jobs {
+        // 前面几件可能敲了好几秒：输入框、开关、在不在组里，敲之前都再看一眼。
+        let first = matches!(j.what, What::Assign { .. });
+        let ok = j.guest.as_ref().is_none_or(|from| {
+            (!first || inbox.at_input(j.session)) && lock(mesh).lets_in(from)
+        });
+        if !ok {
+            guard.finish(|m| m.put_back(&j));
+            continue;
+        }
         let r = inbox.type_into(j.session, &j.text);
         guard.finish(|m| m.finish_task_job(&j, r));
     }

@@ -264,7 +264,7 @@ fn a_crash_while_typing_is_not_typed_again_but_nudged_with_the_text() {
     let mut l = Lab::new();
     let (t, _) = l.send("B/#7", "删旧日志");
     // 挑出来、标成正在敲，然后断电。
-    assert_eq!(l.b.lock().unwrap().plan_tasks(&HashSet::new()).len(), 1);
+    assert_eq!(l.b.lock().unwrap().plan_tasks(&Seen::default()).len(), 1);
     l.reboot_b();
     l.run();
     assert!(texts(&l.ib).is_empty());

@@ -194,6 +194,8 @@ pub struct Mesh {
     tasks_locked: Option<std::path::PathBuf>,
     /// 回绝过的任务，见 `task::auto::Refused`。
     refused_tasks: std::collections::VecDeque<task::auto::Refused>,
+    /// 为任务开过会话（或者没开起来）、还没存下的，见 `task::auto::open_tick`。
+    opened_tasks: HashMap<(String, String), Result<u32, String>>,
     /// 正在挑电脑的任务编号。
     placing: std::collections::HashSet<String>,
     /// 做着活的电脑连着几次没回音。
@@ -254,6 +256,7 @@ impl Mesh {
             tasks_damaged: None,
             tasks_locked: None,
             refused_tasks: Default::default(),
+            opened_tasks: HashMap::new(),
             placing: Default::default(),
             missed: HashMap::new(),
             idle_since: HashMap::new(),

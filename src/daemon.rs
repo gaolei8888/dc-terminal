@@ -2255,6 +2255,19 @@ impl MeshInbox {
     }
 }
 
+impl MeshInbox {
+    /// 叫这个名字的文件夹：最近的、钉住的项目，再加上现有会话的。不看磁盘。
+    fn projects_named(&self, name: &str) -> Vec<PathBuf> {
+        use crate::mesh::deliver::Inbox;
+        let open = self.mgr.list().into_iter().map(|s| PathBuf::from(s.dir));
+        let all = self.projects().into_iter().chain(open);
+        all.filter(|d| {
+            !name.is_empty() && crate::mesh::task::auto::project_of(&d.to_string_lossy()) == name
+        })
+        .collect()
+    }
+}
+
 impl crate::mesh::deliver::Inbox for MeshInbox {
     fn sessions(&self) -> Vec<crate::session::SessionInfo> {
         self.local.sessions()
@@ -2312,22 +2325,18 @@ impl crate::mesh::deliver::Inbox for MeshInbox {
                 .as_deref()
                 .and_then(|d| recover(self.store.lock()).own_profile_for(d)),
             has_project: dir.is_some(),
-            project_busy: dir.is_some_and(|d| {
-                crate::mesh::task::auto::busy_in(&sessions, &d.to_string_lossy())
-            }),
+            project_busy: crate::mesh::task::auto::busy_in(&sessions, project),
             working: sessions.iter().filter(|s| s.state == SessionState::Working).count() as u32,
             restarting: self.draining() || self.settling(),
         }
     }
 
-    /// 最近的、钉住的项目，再加上现有会话的文件夹。
+    fn knows_project(&self, name: &str) -> bool {
+        !self.projects_named(name).is_empty()
+    }
+
     fn find_project(&self, name: &str) -> Option<PathBuf> {
-        let open = self.mgr.list().into_iter().map(|s| PathBuf::from(s.dir));
-        self.projects().into_iter().chain(open).find(|d| {
-            !name.is_empty()
-                && crate::mesh::task::auto::project_of(&d.to_string_lossy()) == name
-                && d.is_dir()
-        })
+        self.projects_named(name).into_iter().find(|d| d.is_dir())
     }
 
     fn open_session(&self, dir: &Path, agent: &str, key: &str) -> Result<u32, String> {
@@ -2360,6 +2369,10 @@ impl crate::mesh::deliver::Inbox for MeshInbox {
         if let Err(e) = self.mgr.stop(id) {
             eprintln!("取消任务时停不掉 {id} 号会话：{e}");
         }
+    }
+
+    fn task_over(&self, id: u32) {
+        self.mgr.task_over(id);
     }
 
     fn lang(&self) -> crate::i18n::Lang {
