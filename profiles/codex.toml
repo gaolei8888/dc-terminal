@@ -24,6 +24,10 @@ busy_pattern = "esc to interrupt|tab to queue|· [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏
 # codex-cli 0.172.0（2026-11-26）：`developer_instructions=` 后面直接跟多行
 # 中文，codex 当成一段字面字符串收下，模型看得到。
 note_args = ["-c", "developer_instructions={note}"]
+# 新会话空输入框里的占位符（2026-09 0.163、2027-01 0.180 都是这一句）。
+ready_pattern = '(?m)^› Ask Codex to do anything\s*$'
+# 最后一行：登录菜单 / 信任文件夹（2027-01，0.180 实拍）。
+ask_pattern = '(?m)^\s*(?:Press enter to continue|enter continue · esc back · ⌃c quit)\s*\z'
 # 守护进程重启后接回这个目录下最近一次交互对话，跟 claude 的 `--continue`
 # 一个意思（同目录多个会话怎么分见 `last_sessions::continue_flags`）。
 # codex 开会话时不能指定对话 id，所以没有 session_id_args，只能按目录接。

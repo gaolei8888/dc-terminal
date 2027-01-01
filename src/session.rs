@@ -3104,6 +3104,8 @@ mod tests {
     // 用 cat 冒充 agent：能收输入、不会自己退出
     fn fake_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: true,
@@ -3180,6 +3182,8 @@ mod tests {
     // 抢在 Failed 前面。
     fn failing_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "failing".into(),
             command: crate::sys::testing::sh_c("echo BOOM; sleep 5"),
             is_agent: true,
@@ -3217,6 +3221,8 @@ mod tests {
     // 自己吐 "READY"，跟用户敲了什么无关。
     fn finishing_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "finishing".into(),
             command: crate::sys::testing::sh_c("sleep 0.2; echo READY; sleep 30"),
             is_agent: true,
@@ -3255,6 +3261,8 @@ mod tests {
     // 而老形状还真实存在，那道 `!first_input.is_empty()` 的门就还得留着。
     fn busy_only_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "busy-only".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: true,
@@ -4005,6 +4013,8 @@ mod tests {
         let repo = init_repo();
         let m = SessionManager::new();
         m.register_profile(Profile {
+            ready_pattern: None,
+            login_check: vec![],
             backend_only: false,
             name: "flaky-name-2".into(),
             // 清屏和打 READY 仍然要在同一次 write 里（理由同上一条测试）。

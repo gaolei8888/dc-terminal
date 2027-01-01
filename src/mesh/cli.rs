@@ -510,7 +510,14 @@ fn load_line(lang: Lang, load: Option<&crate::proto::PeerLoad>, is_me: bool) -> 
     if parts.is_empty() {
         msg::mesh_load_unknown(lang)
     } else {
-        format!("    {}", parts.join(" · "))
+        let age = match l.age_s {
+            None => msg::mesh_load_age_unknown(lang),
+            Some(a) if u64::from(a) > crate::sys::load::STALE_AFTER.as_secs() => {
+                msg::mesh_load_age(lang, a)
+            }
+            Some(_) => String::new(),
+        };
+        format!("    {}{age}", parts.join(" · "))
     }
 }
 
@@ -928,6 +935,7 @@ mod tests {
             tentacles: vec![],
             load: load.map(|machine| PeerLoad {
                 machine,
+                age_s: Some(if name == "win" { 7200 } else { 3 }),
                 ..Default::default()
             }),
         };
@@ -972,7 +980,7 @@ mod tests {
             format!(
                 "  本机  (这台)\n    负载还没读到\n{n}\
                  \x20 gb10  (在线)\n    20 核 · 内存空闲 68% · 负载 3% · NVIDIA GB10 0%\n{n}\
-                 \x20 win  (在线)\n    1 核 · RTX\n{n}\
+                 \x20 win  (在线)\n    1 核 · RTX（2 小时前的）\n{n}\
                  \x20 blank  (在线)\n    负载不知道\n{n}\
                  \x20 old  (在线)\n    负载不知道（那台的 dct 要升级）\n{n}\
                  \x20 off  (不在线)\n"
@@ -982,7 +990,7 @@ mod tests {
         for want in [
             "    load not read yet\n",
             "    20 cores · 68% memory free · load 3% · NVIDIA GB10 0%\n",
-            "    1 core · RTX\n",
+            "    1 core · RTX (2 h ago)\n",
             "    load unknown\n",
             "    load unknown (that computer's dct needs an update)\n",
         ] {

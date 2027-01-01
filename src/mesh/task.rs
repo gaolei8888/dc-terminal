@@ -10,6 +10,8 @@
 //! 收的那头按 `(电脑, 编号)` 认得出是同一件，所以重试不会做两遍。
 //!
 //! **活跟留言一样不带执行权**，只是一段文字。
+pub mod choose;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

@@ -3081,6 +3081,19 @@ pub mod msg {
         t!(lang, en: format!("failed: {why}"), zh: format!("失败：{why}"))
     }
 
+    /// 负载那一行后面的岁数。
+    pub fn mesh_load_age(lang: Lang, age_s: u32) -> String {
+        let ago = match u64::from(age_s) {
+            s @ 0..=59 => remote_screen_age(lang, s),
+            s => quota_age(lang, s),
+        };
+        t!(lang, en: format!(" ({ago})"), zh: format!("（{ago}的）"))
+    }
+
+    pub fn mesh_load_age_unknown(lang: Lang) -> String {
+        t!(lang, en: " (may be old)".to_string(), zh: "（可能是旧数）".to_string())
+    }
+
     pub fn task_none(lang: Lang) -> String {
         t!(lang, en: "No tasks".to_string(), zh: "没有任务".to_string())
     }

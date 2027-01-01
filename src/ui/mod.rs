@@ -4102,6 +4102,8 @@ is_agent = true
         env.insert("ENV".to_string(), "/dev/null".to_string());
         env.insert("PS1".to_string(), PROMPT.to_string());
         let test_shell = Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "scroll-test-shell".into(),
             // bash 而不是 sh：见 `sys::testing::bash`。`--norc` 是因为以
             // `bash` 名义起的交互 shell 读 `~/.bashrc` 而不是 `ENV`，不关掉的话

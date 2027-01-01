@@ -2106,7 +2106,17 @@ struct MeshInbox {
     load: AgentSampler,
 }
 
-type AgentSampler = crate::sys::load::Sampler<(crate::sys::load::MachineLoad, Vec<String>)>;
+/// 一次读齐：负载，和现在能开会话的 agent（各自登录了没有）。
+#[derive(Debug, Clone, Default)]
+struct Reading {
+    machine: crate::sys::load::MachineLoad,
+    agents: Vec<crate::mesh::task::choose::AgentOffer>,
+}
+
+type AgentSampler = crate::sys::load::Sampler<Reading>;
+
+/// 问一个 agent 登录了没有，最多等多久。
+const SIGNED_IN_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn agent_sampler(profiles_dir: PathBuf, secrets: Arc<Mutex<SecretStore>>) -> AgentSampler {
     crate::sys::load::Sampler::new(
@@ -2122,7 +2132,26 @@ fn agent_sampler(profiles_dir: PathBuf, secrets: Arc<Mutex<SecretStore>>) -> Age
                     .collect()
             };
             let agents = ready_agents(&all, &|n| keyed.contains(n), &command_exists);
-            (crate::sys::load::read_machine(), agents)
+            // 查登录要起进程：几个并排问，跟读负载也并排。
+            std::thread::scope(|s| {
+                let hs: Vec<_> = agents
+                    .into_iter()
+                    .map(|name| {
+                        let p = all.iter().find(|p| p.name == name).cloned();
+                        s.spawn(move || crate::mesh::task::choose::AgentOffer {
+                            signed_in: p.and_then(|p| {
+                                p.signed_in(&|c| {
+                                    crate::sys::load::exit_ok(c, SIGNED_IN_TIMEOUT)
+                                })
+                            }),
+                            name,
+                        })
+                    })
+                    .collect();
+                let machine = crate::sys::load::read_machine();
+                let agents = hs.into_iter().filter_map(|h| h.join().ok()).collect();
+                Reading { machine, agents }
+            })
         }),
     )
 }
@@ -2196,16 +2225,23 @@ impl crate::mesh::deliver::Inbox for MeshInbox {
     }
 
     fn load(&self) -> Option<crate::proto::PeerLoad> {
-        let (machine, agents) = self.load.latest()?;
+        let (r, age) = self.load.latest()?;
         Some(crate::proto::PeerLoad {
-            machine,
+            machine: r.machine,
+            age_s: Some(u32::try_from(age.as_secs()).unwrap_or(u32::MAX)),
             projects: self
                 .projects()
                 .iter()
                 .take(crate::mesh::deliver::MAX_LOAD_LIST)
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            agents,
+            // 确定没登录的不算「现在就能开」。
+            agents: r
+                .agents
+                .into_iter()
+                .filter(|a| a.signed_in != Some(false))
+                .map(|a| a.name)
+                .collect(),
         })
     }
 
@@ -4551,6 +4587,8 @@ mod tests {
     // create() 里的 git checkpoint。
     fn fake_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "daemon-lock-fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: true,
@@ -4787,6 +4825,8 @@ mod tests {
     // 而不是 Stopped（同 session.rs::tests::failing_agent）。
     fn failing_agent() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "daemon-explain-fake".into(),
             command: crate::sys::testing::sh_c("echo BOOM; sleep 5"),
             is_agent: true,
@@ -5311,7 +5351,19 @@ mod tests {
             me: std::sync::OnceLock::new(),
             load: crate::sys::load::Sampler::new(
                 Arc::new(std::time::Instant::now),
-                Arc::new(|| (Default::default(), vec!["claude".into()])),
+                Arc::new(|| Reading {
+                    machine: Default::default(),
+                    agents: vec![
+                        crate::mesh::task::choose::AgentOffer {
+                            name: "claude".into(),
+                            signed_in: None,
+                        },
+                        crate::mesh::task::choose::AgentOffer {
+                            name: "codex".into(),
+                            signed_in: Some(false),
+                        },
+                    ],
+                }),
             ),
         };
         (inbox, me_ep, profiles_dir)
@@ -5836,6 +5888,8 @@ mod tests {
     // 靠的是编号本身，不靠 `waiting()`。
     fn plain_shell() -> Profile {
         Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "daemon-wire-fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: false,

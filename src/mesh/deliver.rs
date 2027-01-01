@@ -757,7 +757,42 @@ fn clean_load(mut l: PeerLoad) -> PeerLoad {
 ///
 /// 在线的每台并排问一句加密的 `StatusRequest`，最多等 3 秒；没回话的也算
 /// 不在线，只有名字。**问的时候不攥着锁。**
+///
+/// 答复从不等新读数（攥着锁），所以放久了的电脑头一回报的是很旧的一份，同时在
+/// 后台重读。看见旧的就隔一小会儿再问一轮；还旧就带着岁数显示。
 pub fn peers(mesh: &Mutex<Mesh>, net: &dyn Net) -> Result<Vec<PeerView>, MeshProblem> {
+    peers_twice(mesh, net, REASK_AFTER)
+}
+
+/// 两轮之间隔多久：够 `read_machine` 和查登录跑完。
+pub const REASK_AFTER: Duration = Duration::from_secs(2);
+
+fn peers_twice(
+    mesh: &Mutex<Mesh>,
+    net: &dyn Net,
+    wait: Duration,
+) -> Result<Vec<PeerView>, MeshProblem> {
+    let first = ask_peers(mesh, net)?;
+    let old = |p: &PeerView| {
+        let age = p.load.as_ref().and_then(|l| l.age_s);
+        age.is_some_and(|a| u64::from(a) > crate::sys::load::STALE_AFTER.as_secs())
+    };
+    if !first.iter().any(old) {
+        return Ok(first);
+    }
+    std::thread::sleep(wait);
+    let second = ask_peers(mesh, net)?;
+    // 第二轮没问到的，留着第一轮的。
+    Ok(second
+        .into_iter()
+        .map(|p| match first.iter().find(|f| f.name == p.name && f.online) {
+            Some(f) if !p.online => f.clone(),
+            _ => p,
+        })
+        .collect())
+}
+
+fn ask_peers(mesh: &Mutex<Mesh>, net: &dyn Net) -> Result<Vec<PeerView>, MeshProblem> {
     let online: HashSet<String> = net.peers().unwrap_or_default().into_iter().collect();
     let (members, mine, asks) = {
         let m = lock(mesh);
@@ -2441,6 +2476,48 @@ mod tests {
         assert!(c.iter().all(|x| !x.chars().any(char::is_control)));
     }
 
+    /// 头一轮报的是一小时前的数：隔一下再问，第二轮的新数才算。
+    #[test]
+    fn an_old_reading_is_asked_for_again() {
+        let inbox = FakeInbox::new();
+        let aged = |free, age| PeerLoad {
+            machine: MachineLoad { mem_free_percent: Some(free), ..Default::default() },
+            age_s: Some(age),
+            ..Default::default()
+        };
+        *inbox.load.lock().unwrap() = Some(aged(90, 3600));
+        let ka = keys(1);
+        let mut m = Mesh::new(ka, "A".into(), None);
+        m.ensure_group().unwrap();
+        m.inbox = Some(inbox.clone());
+        let m = Mutex::new(m);
+        /// 第一轮问完之后，后台读到了新的。
+        struct Later(Arc<FakeInbox>, PeerLoad, std::sync::atomic::AtomicUsize);
+        impl Net for Later {
+            fn peers(&self) -> Result<Vec<String>, LinkError> {
+                if self.2.fetch_add(1, Ordering::SeqCst) == 1 {
+                    *self.0.load.lock().unwrap() = Some(self.1.clone());
+                }
+                Ok(vec![])
+            }
+            fn send(&self, _: &str, _: Vec<u8>) -> Result<(), LinkError> {
+                Ok(())
+            }
+            fn ask(&self, _: &str, _: Vec<u8>, _: Duration) -> Result<Vec<u8>, LinkError> {
+                Err(LinkError::Unreachable)
+            }
+            fn reply(&self, _: &str, _: u64, _: Vec<u8>) -> Result<(), LinkError> {
+                Ok(())
+            }
+        }
+        let net = Later(inbox, aged(20, 1), Default::default());
+        let free = |v: Vec<PeerView>| v[0].load.as_ref().unwrap().machine.mem_free_percent;
+        assert_eq!(free(peers_twice(&m, &net, Duration::ZERO).unwrap()), Some(20));
+        // 读数新的就只问一轮。
+        peers_twice(&m, &net, Duration::ZERO).unwrap();
+        assert_eq!(net.2.load(Ordering::SeqCst), 3);
+    }
+
     fn busy_load() -> PeerLoad {
         PeerLoad {
             machine: MachineLoad {
@@ -2456,6 +2533,7 @@ mod tests {
             },
             projects: vec!["/w/dc-terminal".into()],
             agents: vec!["claude".into()],
+            age_s: Some(3),
         }
     }
 

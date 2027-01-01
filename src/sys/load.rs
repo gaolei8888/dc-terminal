@@ -99,6 +99,30 @@ pub fn load_percent(load: f64, cores: u32) -> Option<u32> {
 
 // ---------- 读 ----------
 
+/// 跑一条只回答「是不是」的命令：退出码 0 = 是，别的 = 不是；
+/// 起不来、超时 = `None`。
+pub fn exit_ok(argv: &[String], timeout: Duration) -> Option<bool> {
+    // Windows 上 npm 装的是 `.cmd`，不能直接起，要过这一层。
+    let argv = crate::sys::shell::launch_argv(argv);
+    let (cmd, args) = argv.split_first()?;
+    let mut c = Command::new(cmd);
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    crate::sys::proc::no_console(&mut c);
+    let mut child = c.spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => return Some(s.success()),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// 跑一条只读命令拿它的标准输出；超时就杀掉。命令缺、退出码非零都是 `None`。
 fn run_limited(cmd: &mut Command, timeout: Duration) -> Option<String> {
     #[cfg(windows)]
@@ -314,11 +338,14 @@ impl<T: Clone + Send + 'static> Sampler<T> {
         }
     }
 
-    /// 手上的那一份（还没读到过是 `None`）。从不等。
-    pub fn latest(&self) -> Option<T> {
+    /// 手上的那一份和它几秒前读的（还没读到过是 `None`）。从不等。
+    pub fn latest(&self) -> Option<(T, Duration)> {
         let now = (self.clock)();
         let mut st = self.shared.lock();
-        let value = st.value.as_ref().map(|(v, _)| v.clone());
+        let value = st
+            .value
+            .as_ref()
+            .map(|(v, at)| (v.clone(), now.saturating_duration_since(*at)));
         let fresh = st
             .value
             .as_ref()
@@ -339,6 +366,27 @@ impl<T: Clone + Send + 'static> Sampler<T> {
         value
     }
 
+    /// 不超过 `STALE_AFTER` 的一份；手上的旧了就等后台读完，最多等 `wait`。
+    /// 等不到是 `None`，**不拿旧的充数**。会等，绝不能在 `Mesh` 锁里调。
+    pub fn fresh(&self, wait: Duration) -> Option<T> {
+        let deadline = Instant::now() + wait;
+        loop {
+            match self.latest() {
+                Some((v, age)) if age <= STALE_AFTER => return Some(v),
+                _ => {}
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            let st = self.shared.lock();
+            if st.refreshing {
+                drop(self.shared.done.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()));
+            } else {
+                // 读的线程没起来，或者刚读完：别空转。
+                drop(st);
+                std::thread::sleep(Duration::from_millis(10).min(left));
+            }
+        }
+    }
+
     /// 等后台那一次读完（测试用，省得睡着等）。
     #[cfg(test)]
     pub(crate) fn wait(&self) {
@@ -356,6 +404,43 @@ impl<T: Clone + Send + 'static> Sampler<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_waits_for_a_new_reading_and_never_settles_for_an_old_one() {
+        let base = Instant::now();
+        let secs = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let n = Arc::new(AtomicU32::new(0));
+        let (c, r) = (secs.clone(), n.clone());
+        let s = Sampler::new(
+            Arc::new(move || base + Duration::from_secs(c.load(Ordering::SeqCst))),
+            Arc::new(move || r.fetch_add(1, Ordering::SeqCst) + 1),
+        );
+        assert_eq!(s.fresh(Duration::from_secs(5)), Some(1));
+        secs.store(3600, Ordering::SeqCst);
+        assert_eq!(s.latest(), Some((1, Duration::from_secs(3600))), "旧的带着岁数");
+        assert_eq!(s.fresh(Duration::from_secs(5)), Some(2));
+
+        let stuck: Sampler<u32> = Sampler::new(
+            Arc::new(Instant::now),
+            Arc::new(|| {
+                std::thread::sleep(Duration::from_secs(2));
+                1
+            }),
+        );
+        assert_eq!(stuck.fresh(Duration::from_millis(50)), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn exit_ok_reads_the_exit_code_and_gives_up_on_a_hang() {
+        let sh = |s: &str| vec!["sh".to_string(), "-c".into(), s.into()];
+        let t = Duration::from_secs(5);
+        assert_eq!(exit_ok(&sh("exit 0"), t), Some(true));
+        assert_eq!(exit_ok(&sh("exit 1"), t), Some(false));
+        assert_eq!(exit_ok(&["no-such-command-xyz".into()], t), None);
+        assert_eq!(exit_ok(&sh("sleep 5"), Duration::from_millis(50)), None);
+    }
+
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc;
 
@@ -468,24 +553,24 @@ mod tests {
             }),
         );
         // 读的那一下卡着：调用方拿到「还没有」就走。
-        assert_eq!(s.latest(), None);
-        assert_eq!(s.latest(), None);
+        assert_eq!(s.latest().map(|(v, _)| v), None);
+        assert_eq!(s.latest().map(|(v, _)| v), None);
         go.send(()).unwrap();
         s.wait();
         assert_eq!(reads.load(Ordering::SeqCst), 1);
 
         // 不到 10 秒：给缓存，不重读。
-        assert_eq!(s.latest(), Some(1));
+        assert_eq!(s.latest().map(|(v, _)| v), Some(1));
         s.wait();
         assert_eq!(reads.load(Ordering::SeqCst), 1);
 
         // 旧了：先回旧值，后台读一次。
         *now.lock().unwrap() += STALE_AFTER + Duration::from_secs(1);
-        assert_eq!(s.latest(), Some(1));
-        assert_eq!(s.latest(), Some(1));
+        assert_eq!(s.latest().map(|(v, _)| v), Some(1));
+        assert_eq!(s.latest().map(|(v, _)| v), Some(1));
         go.send(()).unwrap();
         s.wait();
-        assert_eq!(s.latest(), Some(2));
+        assert_eq!(s.latest().map(|(v, _)| v), Some(2));
         assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
@@ -502,10 +587,10 @@ mod tests {
                 i
             }),
         );
-        assert_eq!(s.latest(), None);
+        assert_eq!(s.latest().map(|(v, _)| v), None);
         s.wait();
-        assert_eq!(s.latest(), None);
+        assert_eq!(s.latest().map(|(v, _)| v), None);
         s.wait();
-        assert_eq!(s.latest(), Some(1));
+        assert_eq!(s.latest().map(|(v, _)| v), Some(1));
     }
 }

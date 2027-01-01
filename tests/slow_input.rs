@@ -46,6 +46,8 @@ fn big_repo(files: usize) -> tempfile::TempDir {
 
 fn fake_agent() -> Profile {
     Profile {
+        ready_pattern: None,
+        login_check: vec![],
         name: "fake".into(),
         command: vec![common::posix_tool("cat")],
         is_agent: true,

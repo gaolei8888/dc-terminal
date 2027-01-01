@@ -1049,6 +1049,8 @@ pub struct PeerLoad {
     pub projects: Vec<String>,
     /// 装好了、现在就能开会话的 agent 的 profile 名。
     pub agents: Vec<String>,
+    /// 上面那些数字是几秒前读的。`None` = 那台的 dct 旧，没说。
+    pub age_s: Option<u32>,
 }
 
 /// 一台电脑上的一个会话。
@@ -2484,6 +2486,7 @@ mod tests {
                 },
                 projects: vec!["/d".into()],
                 agents: vec!["claude".into()],
+                age_s: Some(4),
             }),
         }]))
         .unwrap();
@@ -2493,7 +2496,7 @@ mod tests {
                 32,
                 r#"{"MeshSent":"Delivered"}"#,
                 r##"{"MeshSent":{"NoSuchSession":["#3 a（b）"]}}"##,
-                r#"{"MeshPeers":[{"name":"A","online":true,"os":"macos","sessions":[{"name":"s","state":"闲","dir":"/d"}],"tentacles":["cam"],"load":{"machine":{"arch":"aarch64","cores":20,"mem_total_mb":100,"mem_free_percent":68,"load_percent":null,"gpu":{"name":"g","busy_percent":null}},"projects":["/d"],"agents":["claude"]}}]}"#
+                r#"{"MeshPeers":[{"name":"A","online":true,"os":"macos","sessions":[{"name":"s","state":"闲","dir":"/d"}],"tentacles":["cam"],"load":{"machine":{"arch":"aarch64","cores":20,"mem_total_mb":100,"mem_free_percent":68,"load_percent":null,"gpu":{"name":"g","busy_percent":null}},"projects":["/d"],"agents":["claude"],"age_s":4}}]}"#
             ),
             "协议的线上形状变了。把 PROTOCOL_VERSION 加一，再把这里的期望值更新成新的形状。"
         );

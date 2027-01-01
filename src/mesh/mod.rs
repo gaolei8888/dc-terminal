@@ -575,7 +575,8 @@ pub fn worst_case(req: &crate::proto::Request) -> Option<std::time::Duration> {
         }
         // 并排广播新名单，再看一眼现状。
         R::MeshRemove { .. } | R::MeshRename { .. } => call + call,
-        R::MeshPeers => call + deliver::STATUS_ASK_TIMEOUT,
+        // 有人报的数字旧就再问一轮。
+        R::MeshPeers => (call + deliver::STATUS_ASK_TIMEOUT) * 2 + deliver::REASK_AFTER,
         // 中转回 `Busy` 时换个 id 再问一次。
         R::MeshSend { .. } => deliver::SEND_ASK_TIMEOUT * 2,
         R::TaskSend { .. } => deliver::SEND_ASK_TIMEOUT,

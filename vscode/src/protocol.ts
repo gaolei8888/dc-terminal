@@ -108,6 +108,8 @@ export interface PeerLoad {
   machine: MachineLoad;
   projects: string[];
   agents: string[];
+  /** 这些数字是几秒前读的；没有 = 那台的 dct 旧。 */
+  age_s?: number | null;
 }
 
 /** `src/sys/load.rs` `MachineLoad`。 */

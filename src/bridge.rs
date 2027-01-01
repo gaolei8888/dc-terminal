@@ -3860,6 +3860,8 @@ mod tests {
     fn draining_cat_manager() -> (crate::session::SessionManager, u32, tempfile::TempDir) {
         let mgr = crate::session::SessionManager::new();
         mgr.register_profile(crate::profile::Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "bridge-drain-fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: false,
@@ -3945,6 +3947,8 @@ mod tests {
         let mgr = crate::session::SessionManager::new();
         let script = r#"use Time::HiRes qw(time); system("stty raw -echo"); $|=1; my $last = time; while (sysread(STDIN, my $c, 1)) { if ($c eq "\r") { printf("GAP=%d;\r\n", (time - $last) * 1000); last } $last = time } sleep 5"#;
         mgr.register_profile(crate::profile::Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "bridge-gap-fake".into(),
             command: vec![crate::sys::testing::tool("perl"), "-e".into(), script.into()],
             is_agent: false,
@@ -3999,6 +4003,8 @@ mod tests {
     fn session_manager_type_into_submits_not_just_types() {
         let mgr = crate::session::SessionManager::new();
         mgr.register_profile(crate::profile::Profile {
+            ready_pattern: None,
+            login_check: vec![],
             name: "bridge-c1-fake".into(),
             command: vec![crate::sys::testing::tool("cat")],
             is_agent: false,
