@@ -123,6 +123,13 @@ pub fn exit_ok(argv: &[String], timeout: Duration) -> Option<bool> {
     }
 }
 
+/// 同 [`run_limited`]，收一行 profile 里写的命令。
+pub fn output(argv: &[String], timeout: Duration) -> Option<String> {
+    let argv = crate::sys::shell::launch_argv(argv);
+    let (cmd, args) = argv.split_first()?;
+    run_limited(Command::new(cmd).args(args), timeout)
+}
+
 /// 跑一条只读命令拿它的标准输出；超时就杀掉。命令缺、退出码非零都是 `None`。
 fn run_limited(cmd: &mut Command, timeout: Duration) -> Option<String> {
     #[cfg(windows)]

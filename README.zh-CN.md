@@ -29,7 +29,7 @@ q quit         ai-mania         Enter open  n new  Tab project  ? …
 
 ## 它能做什么
 
-- **一个入口，很多智能体。** Claude、Codex、OpenCode、Qwen Code、Kimi、GLM、DeepSeek 等，
+- **一个入口，很多智能体。** Claude、Codex、Antigravity、OpenCode、Qwen Code、Kimi、GLM、DeepSeek 等，
   没装的帮你装，密钥放在一处。[Agent](docs/guide/zh/agents.md)
 - **几台电脑连成一组。** 不同电脑上的智能体可以互相留言；你也能在这台的看板上操作另一台的会话。
   内容在你的电脑上加密，中转服务器读不到。[多电脑](docs/guide/zh/computers.md)
@@ -106,6 +106,8 @@ dct tasks                       # 每件活在哪台、做到哪一步
   [额度](docs/guide/zh/board.md#额度)
 - 给组里的电脑改名：`dct peers rename <电脑名> <新名字>`。
 - 数字键 `1`…`9` 直达最近用过的项目，不再按字母顺序。
+- **能用 Google Antigravity 了**，状态、派活、额度都支持。
+- **agent 干活时翻历史不再卡**，往上翻也不会再把正忙的 Codex 认成空闲。
 - Codex 重启后会接回那个文件夹里最近的一段对话。
 - [VS Code 插件](vscode/README.md)：在编辑器里看看板、开会话。
 - `dct attach <会话号>` 只打开一个会话，不经过看板。

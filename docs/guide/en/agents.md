@@ -2,9 +2,9 @@
 
 [← Back to the README](../../../README.md)
 
-## Ten agents, one door
+## Eleven agents, one door
 
-Press `N` and you get all ten, **including the ones that don't work on this
+Press `N` and you get all eleven, **including the ones that don't work on this
 machine**. Those are greyed out with the reason, and picking one takes you toward
 fixing it instead of just saying no:
 
@@ -22,6 +22,7 @@ fixing it instead of just saying no:
 | DC | the training camp's gateway, using Qwen Code by default | `qwen` + a key |
 | Claude | Anthropic's CLI | `claude` |
 | Codex | OpenAI's CLI | `codex` |
+| Antigravity | Google's CLI; run `agy` once yourself to sign in and finish its setup | `agy` |
 | OpenCode | open source, many models | `opencode` |
 | Qwen Code | Alibaba, its own CLI | `qwen` |
 | Kimi | Moonshot, wearing Claude's face | `claude` + a key |
@@ -118,11 +119,11 @@ picker tells you which file and which line.
 </details>
 
 <details>
-<summary>Handing out machines: showing fewer than ten</summary>
+<summary>Handing out machines: showing fewer than eleven</summary>
 
 <br>
 
-Ten choices is a lot to put in front of someone on their first day, and most of
+Eleven choices is a lot to put in front of someone on their first day, and most of
 those rows ask them to go and register somewhere. If you're setting up machines
 for a class or a team, name the ones you want in `~/.dct/config.toml`:
 

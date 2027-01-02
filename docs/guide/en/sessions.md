@@ -92,7 +92,7 @@ agents were doing. You don't have to stop anything first.
    back to the board and says dct restarted, so nothing you type lands in the
    wrong session.
 4. **Agents that can't pick their conversation back up leave a note.** OpenCode can't.
-   Codex can only reopen the latest conversation in a folder, so with several in one
+   Codex and Antigravity can only reopen the latest conversation in a folder, so with several in one
    folder the others can't. Before the restart, dct asks them to
    write down what they were doing, how far they got and what's next. The note is kept in
    `~/.dct/handoffs/`, never in your project. After the restart the new session

@@ -1,0 +1,50 @@
+# Google Antigravity 的命令行 `agy`。下面的画面全部实拍自 1.6.4（2027-01-02，
+# 在 dct 里每 0.15 秒截一次屏）。
+name = "antigravity"
+# `--settings`：只对这一次生效，不写进用户的设置。`altScreenMode` 默认走备用屏、
+# 自己管翻页，历史不进 dct 的缓冲（跟 codex 的 `--no-alt-screen` 同一件事）；
+# 只认 `always` / `never`，写错了 agy 直接起不来。
+command = ["agy", "--dangerously-skip-permissions", "--settings", '{"altScreenMode":"never"}']
+is_agent = true
+# 底栏最左边那几个字：干活时一直是 `esc to cancel`，排着下一句时是
+# `Press up to edit queued messages`。锚在最后一行开头：回答里引用它不算。
+busy_pattern = '(?m)^\s*(?:esc to cancel|Press up to edit queued messages)\b[^\n]*\s*\z'
+# 信任文件夹、选配色、`ask_question` 的最后一行。下面可能还压着一行底栏
+# （模型名；提问时底栏左边仍写着 `esc to cancel`，所以这条要压过忙）。
+ask_pattern = '(?m)^\s*↑/↓ Navigate · (?:[^\n]* · )?enter (?:Confirm|Select|Submit|Next)\b[^\n]*(?:\n[^\n]*)?\s*\z'
+# 空输入框时底栏左边是 `? for shortcuts`，框里一有字就没了。
+ready_pattern = '(?m)^\s*\? for shortcuts\b[^\n]*\s*\z'
+login_check = ["agy", "login", "--status"]
+# 接回这个文件夹里最近一段对话。编号由 agy 自己定，开会话时指定一个没有的编号
+# 会报 `conversation … not found`，所以跟 codex 一样只能按文件夹接。
+resume_args = ["--continue"]
+# 底栏：`? for shortcuts      auto · Gemini Neon · high`。模型名会换，整段认开头。
+# `⚑ 1 needs you` 有用，留着。
+activity_noise = [
+  "\\? for shortcuts",
+  "esc to cancel",
+  "Press up to edit queued messages",
+  "auto|plan|accept-edits",
+  "(?:Gemini|Claude|GPT) .*",
+  "none|low|medium|high|xhigh|max",
+  "alt\\+\\[ agents",
+]
+
+[label]
+zh = "Antigravity"
+en = "Antigravity"
+
+[note]
+zh = "Google 官方"
+en = "Official Google CLI"
+
+# 额度：`agy usage --json` 印的是「还剩几成」和重置时间，不花模型额度。它分两组：
+# Gemini 一组，Claude / GPT 一组；这里只看 Gemini 那组，是默认用的模型。
+[quota]
+source = "command"
+command = ["agy", "usage", "--json"]
+list = "command.data.groups.*.buckets.*"
+id = "id"
+left = "remaining_fraction"
+resets_at = "reset_time"
+minutes = { "gemini-5h" = 300, "gemini-weekly" = 10080 }

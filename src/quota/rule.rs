@@ -30,6 +30,19 @@ pub enum QuotaRule {
         #[serde(default)]
         balance: Vec<HttpBalance>,
     },
+    /// 跑 agent 自己的命令，从它印的 JSON 里取「还剩几成」。登录了才跑。
+    Command {
+        command: Vec<String>,
+        /// 一个个额度窗口在哪儿（路径写法同 `HttpBalance::path`），下面三个从它往里找。
+        list: String,
+        id: String,
+        /// 还剩多少，0～1。
+        left: String,
+        /// 写成 `2027-01-07T02:16:54Z` 的时间。
+        resets_at: String,
+        /// 要哪几个窗口、各多长（分钟）。没写在这里的不要。
+        minutes: std::collections::BTreeMap<String, u32>,
+    },
     /// 这一家没有公开的查法。写出来是为了 `dct quota` 里能说清楚。
     Unavailable,
 }
@@ -139,6 +152,7 @@ mod tests {
                 QuotaRule::Statusline { .. } => "statusline",
                 QuotaRule::Jsonl { .. } => "jsonl",
                 QuotaRule::Http { .. } => "http",
+                QuotaRule::Command { .. } => "command",
                 QuotaRule::Unavailable => "unavailable",
             },
         };
@@ -149,6 +163,7 @@ mod tests {
                 ("dc", "http"),
                 ("claude", "statusline"),
                 ("codex", "jsonl"),
+                ("antigravity", "command"),
                 ("opencode", "-"),
                 // 跟 dc 是同一把钥匙、同一份额度，写两遍只占地方。
                 ("qwen", "-"),

@@ -46,6 +46,7 @@
 - 没配置的不显示。窗口窄时先留最紧的，其余写成 `+2`。
 - 九宫格里没有这一行，按 `g` 切到列表就能看到。
 - 想看全部，运行 `dct quota`。
+- Antigravity 写的是 Gemini 那一组的额度，Claude / GPT 那一组不算在内。
 - GLM 没有公开的查法；Windows 上暂时看不到 Claude 的。
 - dct 不读 Claude 和 Codex 的登录信息，也不会为了查额度去问模型。
 
