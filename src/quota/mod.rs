@@ -1,13 +1,15 @@
 //! 各家的额度还剩多少：看板顶上那一行和 `dct quota`。
 //!
-//! 数从三种地方来（[`rule::QuotaRule`]），规则写在 profile 的 TOML 里：
+//! 数从四种地方来（[`rule::QuotaRule`]），规则写在 profile 的 TOML 里：
 //! - [`hook`]：claude 刷新底栏时顺手交过来的；
 //! - [`jsonl`]：codex 自己的会话记录；
-//! - [`http`]：带这一家自己的密钥去问。
+//! - [`http`]：带这一家自己的密钥去问；
+//! - [`command`]：跑 agent 自己的「查额度」命令。
 //!
 //! [`watch`] 在守护进程的后台线程里读，界面和命令行只读它手上现成的那一份。
 //! 绝不读 agent 的登录凭据，绝不为了查额度去问模型。
 pub mod cli;
+pub mod command;
 pub mod hook;
 pub mod http;
 pub mod jsonl;
@@ -15,6 +17,7 @@ pub mod rule;
 pub mod watch;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// 两次读到的重置时间差在这以内就是同一个窗口：codex 每次现算，会差出几秒。
 pub const SAME_RESET_SECS: u64 = 600;
@@ -154,6 +157,19 @@ pub struct QuotaView {
     pub items: Vec<QuotaItem>,
     /// 最近几条到档提醒，旧的在前。
     pub notices: Vec<QuotaNotice>,
+}
+
+/// 点号分段取值；`*` 展开数组。
+pub(crate) fn at<'a>(v: &'a Value, path: &str) -> Vec<&'a Value> {
+    path.split('.').fold(vec![v], |found, seg| {
+        found
+            .into_iter()
+            .flat_map(|v| match (seg, v) {
+                ("*", Value::Array(a)) => a.iter().collect(),
+                _ => v.get(seg).into_iter().collect::<Vec<_>>(),
+            })
+            .collect()
+    })
 }
 
 /// 百分比去掉小数。负数、不是数的不要；大得离谱的封在 999。

@@ -274,6 +274,7 @@ impl Profile {
 const DC: &str = include_str!("../profiles/dc.toml");
 const CLAUDE: &str = include_str!("../profiles/claude.toml");
 const CODEX: &str = include_str!("../profiles/codex.toml");
+const ANTIGRAVITY: &str = include_str!("../profiles/antigravity.toml");
 const OPENCODE: &str = include_str!("../profiles/opencode.toml");
 const QWEN: &str = include_str!("../profiles/qwen.toml");
 const KIMI: &str = include_str!("../profiles/kimi.toml");
@@ -292,6 +293,7 @@ impl Profile {
             "dc" => DC,
             "claude" => CLAUDE,
             "codex" => CODEX,
+            "antigravity" => ANTIGRAVITY,
             "opencode" => OPENCODE,
             "qwen" => QWEN,
             "kimi" => KIMI,
@@ -325,8 +327,8 @@ impl Profile {
     /// 要外币订阅才起得来的东西上。
     pub fn builtin_names() -> Vec<&'static str> {
         vec![
-            "dc", "claude", "codex", "opencode", "qwen", "kimi", "glm", "deepseek", "qwen-api",
-            "shell",
+            "dc", "claude", "codex", "antigravity", "opencode", "qwen", "kimi", "glm", "deepseek",
+            "qwen-api", "shell",
         ]
     }
 
@@ -989,7 +991,7 @@ mod tests {
     /// 照常解析，噪音为空——旧行为原样保留。
     #[test]
     fn agents_with_a_known_footer_declare_their_activity_noise() {
-        for name in ["claude", "kimi", "glm", "deepseek", "qwen-api", "codex"] {
+        for name in ["claude", "kimi", "glm", "deepseek", "qwen-api", "codex", "antigravity"] {
             let p = Profile::builtin(name).unwrap();
             assert!(!p.activity_noise.is_empty(), "{name} 应当声明 activity_noise");
             assert_eq!(
@@ -1027,7 +1029,7 @@ mod tests {
     /// 东西，然后就不再相信这个标记了。
     #[test]
     fn profiles_with_unknown_error_text_declare_nothing() {
-        for name in ["dc", "codex", "opencode", "qwen", "shell"] {
+        for name in ["dc", "codex", "antigravity", "opencode", "qwen", "shell"] {
             assert!(
                 Profile::builtin(name).unwrap().error_pattern.is_none(),
                 "{name} 的错误文案还没见过实物，不该凭空编一条"
@@ -1225,6 +1227,37 @@ mod tests {
         assert!(hit(&claude, "❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n").1);
     }
 
+    /// agy 1.6.4 实拍（2027-01-02，dct 里 120 列和 60 列）。
+    #[test]
+    fn antigravity_screens_are_told_apart() {
+        let p = Profile::builtin("antigravity").unwrap();
+        let (busy, ask, ready) = (
+            p.busy_regex().unwrap().unwrap(),
+            p.ask_regex().unwrap().unwrap(),
+            p.ready_regex().unwrap().unwrap(),
+        );
+        let hit = |s: &str| (busy.is_match(s), ask.is_match(s), ready.is_match(s));
+        let bar = "auto · Gemini Neon · high";
+        let box_ = |left: &str| format!("────\n> \n────\n{left}          {bar}\n\n");
+        assert_eq!(hit(&box_("? for shortcuts")), (false, false, true));
+        assert_eq!(hit(&format!("⣯ Generating...\n{}", box_("esc to cancel"))), (true, false, false));
+        assert_eq!(hit(&box_("  Press up to edit queued messages")), (true, false, false));
+        // 框里有字：不忙，可也不是空的。
+        assert_eq!(hit(&format!("────\n> half a line\n────\n          {bar}\n")), (false, false, false));
+
+        let trust = "Do you trust the contents of this project?\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n";
+        assert_eq!(hit(trust), (false, true, false));
+        assert_eq!(hit(&format!("{trust}          {bar}\n")), (false, true, false));
+        // 提问时底栏照样写着 esc to cancel，等人压过忙。
+        let q = "Question 1/1: red or blue?\n\n> 1. Red\n  3. Write-in...\n\n  ↑/↓ Navigate · enter Select · esc Skip\n";
+        assert!(hit(&format!("{q}esc to cancel     {bar} · ⚑ 1 needs you · alt+[ agents\n")).1);
+        assert!(hit(&format!("{q}esc to cancel     ⚑ 1 needs you · alt+[ agents\n")).1);
+        // 回答里引用这些话，下面还压着输入框：都不算。
+        assert_eq!(hit(&format!("{q}esc to cancel\n{}", box_("? for shortcuts"))), (false, false, true));
+        assert_eq!(p.resume_args, ["--continue"]);
+        assert!(p.command.iter().any(|a| a == r#"{"altScreenMode":"never"}"#), "不带它历史翻不了");
+    }
+
     #[test]
     fn signed_in_asks_the_command_or_says_it_does_not_know() {
         let asked = std::cell::RefCell::new(Vec::new());
@@ -1273,8 +1306,8 @@ mod tests {
         assert_eq!(
             Profile::builtin_names(),
             vec![
-                "dc", "claude", "codex", "opencode", "qwen", "kimi", "glm", "deepseek", "qwen-api",
-                "shell",
+                "dc", "claude", "codex", "antigravity", "opencode", "qwen", "kimi", "glm",
+                "deepseek", "qwen-api", "shell",
             ],
             "第一项是新学生按下去就能跑的那个——理由写在 builtin_names 上"
         );
@@ -1408,6 +1441,7 @@ mod tests {
             ("claude", "--dangerously-skip-permissions"),
             ("codex", "--dangerously-bypass-approvals-and-sandbox"),
             ("qwen", "--approval-mode=yolo"),
+            ("antigravity", "--dangerously-skip-permissions"),
         ] {
             let p = Profile::builtin(name).unwrap();
             assert!(
@@ -1746,7 +1780,7 @@ mod tests {
     #[test]
     fn unverified_clis_declare_no_headless_command() {
         for name in [
-            "dc", "opencode", "qwen", "kimi", "glm", "deepseek", "qwen-api",
+            "dc", "antigravity", "opencode", "qwen", "kimi", "glm", "deepseek", "qwen-api",
         ] {
             let p = Profile::builtin(name).unwrap();
             assert!(
@@ -1861,7 +1895,7 @@ mod tests {
     #[test]
     fn unverified_profiles_do_not_resume_by_id() {
         // codex、opencode 开会话时没法指定 id；qwen、dc 已实测，在上面的正向测试里。
-        for name in ["codex", "opencode", "shell"] {
+        for name in ["codex", "antigravity", "opencode", "shell"] {
             let p = Profile::builtin(name).unwrap();
             assert!(
                 p.session_id_args.is_empty() && p.resume_id_args.is_empty(),
@@ -1882,7 +1916,7 @@ mod tests {
             assert_eq!(p.conversation_file_key, "sessionId", "{name}");
             assert!(p.learns_conversation_from_file(), "{name}");
         }
-        for name in ["dc", "qwen", "codex", "opencode", "shell"] {
+        for name in ["dc", "qwen", "codex", "antigravity", "opencode", "shell"] {
             let p = Profile::builtin(name).unwrap();
             assert!(!p.learns_conversation_from_file(), "{name}");
         }
@@ -1922,7 +1956,7 @@ mod tests {
         }
         let codex = Profile::builtin("codex").unwrap();
         assert_eq!(codex.note_args, vec!["-c", "developer_instructions={note}"]);
-        for name in ["qwen", "dc", "opencode", "shell"] {
+        for name in ["qwen", "dc", "antigravity", "opencode", "shell"] {
             let p = Profile::builtin(name).unwrap();
             assert!(p.note_args.is_empty(), "{name}: 没实测过，不该编 note_args");
         }

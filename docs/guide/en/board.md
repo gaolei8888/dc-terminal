@@ -51,6 +51,7 @@ Quota  Claude 82% resets 14:30 · Codex 4% resets Jan 7 · DeepSeek ¥36
   rest to `+2`.
 - The tile grid doesn't have this line; press `g` for the list.
 - `dct quota` prints every detail.
+- Antigravity shows the Gemini group's quota; the Claude / GPT group is not counted.
 - GLM has no public way to check, and Claude's quota isn't available on Windows yet.
 - dct never reads your Claude or Codex login, and never asks a model just to check a quota.
 

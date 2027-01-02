@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::rule::{HttpBalance, HttpWindow};
-use super::{percent, Balance, QuotaProblem, Window};
+use super::{at, percent, Balance, QuotaProblem, Window};
 use crate::profile::Profile;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -153,19 +153,6 @@ fn number(v: &Value) -> Option<f64> {
     v.as_f64()
         .or_else(|| v.as_str()?.trim().parse().ok())
         .filter(|n| n.is_finite())
-}
-
-/// 点号分段取值；`*` 展开数组。
-fn at<'a>(v: &'a Value, path: &str) -> Vec<&'a Value> {
-    path.split('.').fold(vec![v], |found, seg| {
-        found
-            .into_iter()
-            .flat_map(|v| match (seg, v) {
-                ("*", Value::Array(a)) => a.iter().collect(),
-                _ => v.get(seg).into_iter().collect::<Vec<_>>(),
-            })
-            .collect()
-    })
 }
 
 #[cfg(test)]

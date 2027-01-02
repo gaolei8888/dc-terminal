@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::rule::{QuotaRule, QuotaSpec};
-use super::{due, hook, http, jsonl, merge};
+use super::{command, due, hook, http, jsonl, merge};
 use super::{Balance, Fired, QuotaItem, QuotaNotice, QuotaProblem, QuotaView, Window};
 use crate::channel::{Event, EventKind};
 use crate::i18n::Lang;
@@ -25,6 +25,8 @@ const TICK: Duration = Duration::from_secs(5);
 const JSONL_EVERY: u64 = 30;
 /// 一家网站多久问一次；失败一次翻一倍，到顶为止。
 pub const HTTP_EVERY: u64 = 600;
+/// 问 agent「登录了吗」最多等多久。
+const SIGNED_IN_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_MAX: u64 = 2 * 3600;
 /// 留最近几条提醒给界面：刚打开的界面也看得到刚刚发生的。
 const KEEP_NOTICES: usize = 10;
@@ -70,6 +72,7 @@ pub struct Center {
     saving: Mutex<()>,
     turns: Mutex<BTreeMap<String, Turn>>,
     jsonl_due: Mutex<u64>,
+    command_due: Mutex<BTreeMap<String, u64>>,
     events: Mutex<Option<Sender<Event>>>,
 }
 
@@ -95,6 +98,7 @@ impl Center {
             saving: Mutex::new(()),
             turns: Mutex::default(),
             jsonl_due: Mutex::new(0),
+            command_due: Mutex::default(),
             events: Mutex::new(events),
         }
     }
@@ -112,9 +116,19 @@ impl Center {
             c.guarded(|| c.read_http(crate::sys::time::now(), &http::send));
             std::thread::sleep(TICK);
         };
+        let c = self.clone();
+        let commands = move || loop {
+            c.guarded(|| {
+                c.read_command(crate::sys::time::now(), &command::run, &|cmd| {
+                    crate::sys::load::exit_ok(cmd, SIGNED_IN_TIMEOUT)
+                })
+            });
+            std::thread::sleep(TICK);
+        };
         // 起不了线程就没有额度，别的照常。
         let _ = std::thread::Builder::new().name("quota-local".into()).spawn(local);
         let _ = std::thread::Builder::new().name("quota-http".into()).spawn(remote);
+        let _ = std::thread::Builder::new().name("quota-command".into()).spawn(commands);
     }
 
     /// 一圈里 panic 了，下一圈照跑。
@@ -227,6 +241,55 @@ impl Center {
         }
     }
 
+    /// 到点的命令各跑一次。没装的不跑；没说登录了的也不跑，旧数字清掉。
+    fn read_command(
+        &self,
+        now: u64,
+        run: command::Run,
+        signed_in: &dyn Fn(&[String]) -> Option<bool>,
+    ) {
+        for (p, spec) in self.rules() {
+            let QuotaSpec::Rule(QuotaRule::Command { command, list, id, left, resets_at, minutes }) =
+                &spec
+            else {
+                continue;
+            };
+            {
+                let mut due = recover(self.command_due.lock());
+                let t = due.entry(p.name.clone()).or_default();
+                if now < *t {
+                    continue;
+                }
+                *t = now + HTTP_EVERY;
+            }
+            match p.signed_in(signed_in) {
+                Some(true) => {}
+                Some(false) => {
+                    self.clear(&p, now, None);
+                    continue;
+                }
+                // 没装、没等到：旧数字留着，自己会变灰。
+                None => continue,
+            }
+            let shape = command::Shape { list, id, left, resets_at, minutes };
+            let got = run(command)
+                .ok_or(QuotaProblem::Unreachable)
+                .and_then(|out| command::parse(&out, &shape, now));
+            self.update(&p, now, |h| match got {
+                Ok(w) => {
+                    h.windows = w;
+                    h.problem = None;
+                }
+                Err(why) => {
+                    if why == QuotaProblem::NothingInAnswer {
+                        h.windows.clear();
+                    }
+                    h.problem = Some(why);
+                }
+            });
+        }
+    }
+
     fn clear(&self, p: &Profile, now: u64, problem: Option<QuotaProblem>) {
         self.update(p, now, |h| *h = Held { problem, ..Held::default() });
     }
@@ -290,10 +353,17 @@ impl Center {
     /// 手上现成的那一份。
     pub fn view(&self, lang: Lang) -> QuotaView {
         let mut rules = self.rules();
+        // 靠它自己的命令查的，没装就不提：那不是「还没读到」。
+        rules.retain(|(_, s)| match s {
+            QuotaSpec::Rule(QuotaRule::Command { command, .. }) => {
+                command.first().is_some_and(|c| crate::sys::fs::find_command(c).is_some())
+            }
+            _ => true,
+        });
         // 订阅的排前面，按余额算的排后面，同一种按菜单顺序。
         rules.sort_by_key(|(_, s)| match s {
             QuotaSpec::Rule(QuotaRule::Statusline { .. }) => 0,
-            QuotaSpec::Rule(QuotaRule::Jsonl { .. }) => 1,
+            QuotaSpec::Rule(QuotaRule::Jsonl { .. } | QuotaRule::Command { .. }) => 1,
             QuotaSpec::Rule(QuotaRule::Http { .. }) => 2,
             QuotaSpec::Rule(QuotaRule::Unavailable) | QuotaSpec::Bad(_) => 3,
         });
@@ -415,13 +485,68 @@ mod tests {
         }
     }
 
+    /// 用一个本机一定有的命令顶替 agy，问答都是假的。
+    #[test]
+    fn a_command_is_asked_only_when_signed_in_and_only_when_due() {
+        let b = bench();
+        let dir = b.home.path().join("profiles");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let put = |exe: &str| {
+            let t = format!(
+                "name = \"cmdq\"\ncommand = ['x']\nlogin_check = ['x', 'who']\n[quota]\nsource = \"command\"\n\
+                 command = ['{exe}', 'usage']\nlist = \"b.*\"\nid = \"id\"\nleft = \"left\"\n\
+                 resets_at = \"at\"\nminutes = {{ w = 300 }}\n"
+            );
+            std::fs::write(dir.join("cmdq.toml"), t).unwrap();
+        };
+        put(exe.to_str().unwrap());
+        let ran = RefCell::new(0);
+        let ask = |now: u64, signed: Option<bool>, out: Option<&str>| {
+            let run = |c: &[String]| {
+                // 内置的 antigravity 也走这条路，这里只看自己那一家。
+                if c.last().unwrap() != "usage" {
+                    return None;
+                }
+                *ran.borrow_mut() += 1;
+                out.map(str::to_string)
+            };
+            b.center.read_command(now, &run, &|_| signed);
+        };
+        let good = r#"{"b":[{"id":"w","left":0.4,"at":"2027-01-02T03:47:59Z"},{"id":"z","left":0.1}]}"#;
+
+        ask(NOW, Some(false), Some(good));
+        assert_eq!(*ran.borrow(), 0, "没登录不许跑：它可能会打开浏览器");
+        ask(NOW + HTTP_EVERY, Some(true), Some(good));
+        let i = b.item("cmdq");
+        assert_eq!((i.windows.len(), i.windows[0].used, i.problem), (1, 60, None));
+        ask(NOW + HTTP_EVERY + 5, Some(true), Some(good));
+        assert_eq!(*ran.borrow(), 1, "没到点不再问");
+        // 这次没跑成：旧数字留着，说明为什么。
+        ask(NOW + 2 * HTTP_EVERY, Some(true), None);
+        let i = b.item("cmdq");
+        assert_eq!((i.windows.len(), i.problem), (1, Some(QuotaProblem::Unreachable)));
+        // 退出登录了：那是别人的账了。
+        ask(NOW + 3 * HTTP_EVERY, Some(false), None);
+        assert!(b.item("cmdq").windows.is_empty());
+        // 没装就不提。
+        put("no-such-program-anywhere");
+        assert!(!b.center.view(Lang::Zh).items.iter().any(|i| i.profile == "cmdq"));
+    }
+
     #[test]
     fn with_nothing_configured_nobody_has_a_reading_and_each_says_why() {
         let b = bench();
         b.center.read_local(NOW, Some(b.home.path()));
         b.center.read_http(NOW, &|_, _| panic!("没有密钥不该发请求"));
         let v = b.center.view(Lang::Zh);
-        let got: Vec<_> = v.items.iter().map(|i| (i.label.as_str(), i.problem.clone().unwrap())).collect();
+        // 装没装 agy 看这台电脑，它另有测试。
+        let got: Vec<_> = v
+            .items
+            .iter()
+            .filter(|i| i.profile != "antigravity")
+            .map(|i| (i.label.as_str(), i.problem.clone().unwrap()))
+            .collect();
         use QuotaProblem::*;
         assert_eq!(
             got,

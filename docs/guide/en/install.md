@@ -35,7 +35,7 @@ already; when they don't, the installer names the one command to run.
 
 <br>
 
-**Recommended** — buy to this column. It's what "ten agents, one front door"
+**Recommended** — buy to this column. It's what "eleven agents, one front door"
 costs when you actually open ten:
 
 | | |

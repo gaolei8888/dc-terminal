@@ -29,7 +29,7 @@ q quit         ai-mania         Enter open  n new  Tab project  ? …
 
 ## What it does
 
-- **One place for many agents.** Claude, Codex, OpenCode, Qwen Code, Kimi, GLM, DeepSeek and
+- **One place for many agents.** Claude, Codex, Antigravity, OpenCode, Qwen Code, Kimi, GLM, DeepSeek and
   more. Missing ones get installed for you, and API keys live in one file.
   [Agents](docs/guide/en/agents.md)
 - **Your computers work as a group.** Agents on different computers can message each other, and
@@ -116,6 +116,9 @@ you when it is done or needs you. [How it chooses](docs/guide/en/computers.md#le
   [Quotas](docs/guide/en/board.md#quotas)
 - Rename a computer in the group: `dct peers rename <computer> <new name>`.
 - `1`…`9` go to your most recently used projects instead of following the alphabet.
+- **Google Antigravity works in dct**: status, dispatched tasks and quota.
+- **Scrolling back no longer lags while an agent is working**, and looking at a busy Codex's history
+  no longer makes it show as idle.
 - After a restart, Codex reopens the latest conversation in its folder.
 - A [VS Code extension](vscode/README.md): the board and your sessions inside the editor.
 - `dct attach <n>` opens one session without the board.
