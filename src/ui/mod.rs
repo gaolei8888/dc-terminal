@@ -294,6 +294,8 @@ pub fn bar_style(t: BarTheme) -> Option<Style> {
 /// 那一档是什么：224 压 52 是 8.07:1，十四档下都是这个数。
 /// `every_bar_theme_is_readable` 会把这件事钉住。
 const BAR_DANGER: (u8, u8) = (52, 224);
+/// 一口气收鼠标事件最多收多久，到点就先画一帧。
+const MOUSE_BATCH: Duration = Duration::from_millis(16);
 
 /// 底栏上一条错误提示该用什么样式。
 ///
@@ -1183,23 +1185,20 @@ pub fn run(
         // `message` 那段的地方，而 `handle_mouse` 内部**不许**碰
         // `app.message`，那条约束写在它自己的文档注释上，不受这里怎么
         // 调用它影响。
+        //
+        // 滚轮一来就是一串（触控板一秒上百格）。一格一格地「送出去、取一次画面、
+        // 重画一遍」，agent 在不停输出的时候每一遍都不便宜，后面的格就排起队来，
+        // 手停了画面还在走。所以已经到了的先全部送完再画；`MOUSE_BATCH` 是上限，
+        // 一直滚也照样看得到画面在动。
+        let batch = std::time::Instant::now();
         while let Event::Mouse(m) = ev {
-            let acted = attach::handle_mouse(&mut app, m);
-            if acted {
-                // 真的送出了一次请求（滚动了、转发了点击/松开）：状态可能
-                // 变了，照旧走一次完整的循环体去重新取一遍 Screen、重绘。
+            attach::handle_mouse(&mut app, m);
+            if batch.elapsed() >= MOUSE_BATCH {
                 continue 'main;
             }
-            // 没做事的绝大多数是纯移动——`EnableMouseCapture` 打开的
-            // `?1003h` 是任意移动追踪，跟 agent 有没有订阅无关，鼠标扫一下
-            // 80 列宽的窗口就是几十个这种事件，`handle_mouse` 早就把它们
-            // 原地丢掉了（见它的文档）。问题是外层 `continue` 会把「取一次
-            // Screen、画一帧」全套重放一遍——用一个被丢弃的小事件换来一次
-            // 昂贵的守护进程往返和终端重绘，跟当初「移动事件不转发是为了
-            // 省流量」的初衷正好背道而驰。这里原地看一眼有没有紧跟着到达
-            // 的下一个事件：有就继续在这个 `while` 里处理掉，没有就老实
-            // 结束这一轮——不需要刷新时最多等到下一次自然的 16ms/150ms
-            // tick，不会更旧，只是不为每一个被丢弃的移动事件单独刷一次。
+            // 纯移动也走这里：`EnableMouseCapture` 打开的 `?1003h` 是任意移动
+            // 追踪，鼠标扫一下窗口就是几十个事件，`handle_mouse` 原地丢掉，
+            // 不为每一个单独刷一次。
             if !event::poll(Duration::from_millis(0))? {
                 continue 'main;
             }

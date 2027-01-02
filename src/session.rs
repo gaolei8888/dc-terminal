@@ -963,7 +963,7 @@ impl Session {
     /// 此刻屏幕上是输入框：没有弹框，也没在忙、没报错。
     fn box_shown(&self) -> bool {
         let Some(ready) = &self.ready_re else { return false };
-        let text = self.pty.screen_text();
+        let text = self.pty.live_text();
         let state = classify(
             &text,
             self.error_re.as_ref(),
@@ -2384,7 +2384,7 @@ impl SessionManager {
             if s.state == SessionState::Unknown {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                s.pty.screen_text().hash(&mut h);
+                s.pty.live_text().hash(&mut h);
                 let h = h.finish();
                 if h != s.screen_hash {
                     s.screen_hash = h;
@@ -2436,7 +2436,7 @@ impl SessionManager {
             }
             // busy 优先：agent 干活时的「按 esc 中断」提示是稳定的，
             // 而空闲时的输入框占位符用户一打字就没了。
-            // screen_text() 只取一次，三个分支共用——它要扫一遍整屏文字，
+            // live_text() 只取一次，三个分支共用——它要扫一遍整屏文字，
             // 每个会话每秒被 tick 5 次，没必要算三遍。
             //
             // `just_finished_a_round`：Working → Idle/Asking 那一跳发生了没有。
@@ -2450,7 +2450,7 @@ impl SessionManager {
                 || s.error_re.is_some()
                 || s.ask_re.is_some()
             {
-                let text = s.pty.screen_text();
+                let text = s.pty.live_text();
                 let next = classify(
                     &text,
                     s.error_re.as_ref(),
@@ -2602,7 +2602,7 @@ impl SessionManager {
         // 同一条理由，事件是"这一刻发生的事"，屏幕再往后翻就不是这条事件
         // 该配的那一份了。`bridge.rs` 拿它去问模型"是不是在等一个选择"
         // （`options_prompt`），从不会把它原样转发到手机上。
-        let screen = s.pty.screen_text();
+        let screen = s.pty.live_text();
         let _ = tx.send(Event {
             session: s.id,
             kind,
@@ -2624,7 +2624,7 @@ impl SessionManager {
         let Some(b) = recover(self.backend.lock()).clone() else {
             return; // 没配后端：功能安静下线，会话照跑
         };
-        let p = explain_prompt(&s.pty.screen_text());
+        let p = explain_prompt(&s.pty.live_text());
         let slot = s.explanation_slot.clone(); // Arc<Mutex<Option<String>>>
         let gen = s.explanation_gen.clone();
         std::thread::spawn(move || {
@@ -2671,7 +2671,7 @@ impl SessionManager {
         let Some(b) = recover(self.backend.lock()).clone() else {
             return; // 没配后端：功能安静下线，兜底那句留着
         };
-        let p = name_prompt(&s.first_input, &s.pty.screen_text());
+        let p = name_prompt(&s.first_input, &s.pty.live_text());
         let slot = s.name_slot.clone();
         std::thread::spawn(move || {
             // 15 秒，比 `explanation` 的 30 秒短：那个是用户正等着看解释，

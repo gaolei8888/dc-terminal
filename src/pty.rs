@@ -353,15 +353,35 @@ impl PtySession {
     /// 屏幕上最后一行有内容的文字。看板靠它显示"这个 agent 此刻在干什么"——
     /// 只传一行，比整屏便宜得多，扫一眼全局时不需要完整画面。
     pub fn last_line(&self) -> String {
-        let parser = self.parser.lock().unwrap_or_else(|e| e.into_inner());
-        let screen = parser.screen();
-        let (rows, _) = screen.size();
-        (0..rows)
-            .rev()
-            .map(|r| screen.contents_between(r, 0, r + 1, 0))
-            .find(|line| !line.trim().is_empty())
-            .map(|line| line.trim().to_string())
-            .unwrap_or_default()
+        self.live(|screen| {
+            let (rows, _) = screen.size();
+            (0..rows)
+                .rev()
+                .map(|r| screen.contents_between(r, 0, r + 1, 0))
+                .find(|line| !line.trim().is_empty())
+                .map(|line| line.trim().to_string())
+                .unwrap_or_default()
+        })
+    }
+
+    /// 程序此刻真正画着的那一屏，不管用户翻到了哪里。判断忙闲、等人、派活能不能
+    /// 打字都要看它：看用户翻上去的那一屏，底栏不在里面，正忙的 codex 会被当成
+    /// 空闲。看完把用户的位置放回去。
+    fn live<T>(&self, read: impl FnOnce(&vt100::Screen) -> T) -> T {
+        let mut parser = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        let at = parser.screen().scrollback();
+        if at == 0 {
+            return read(parser.screen());
+        }
+        parser.screen_mut().set_scrollback(0);
+        let out = read(parser.screen());
+        parser.screen_mut().set_scrollback(at);
+        out
+    }
+
+    /// [`screen_text`](Self::screen_text) 的那一屏，但永远是最底下的。
+    pub fn live_text(&self) -> String {
+        self.live(|screen| screen.contents())
     }
 
     pub fn screen_text(&self) -> String {
@@ -1625,6 +1645,20 @@ mod tests {
 
         let st = p.scroll_state();
         assert_eq!(st.max, SCROLLBACK_ROWS, "上限就是上限，不能无限涨");
+    }
+
+    /// 用户往上翻着看的时候，判断忙闲要看的还是最底下那一屏（2027-01 实测：
+    /// codex 正在输出，一往上翻看板就说它空闲）。
+    #[test]
+    fn the_live_screen_is_read_without_moving_the_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = spawn_lines(dir.path(), 100);
+        assert!(wait_for(&p, "line-100"));
+        let at = p.scroll_by(40).offset;
+        assert!(at > 0 && !p.screen_text().contains("line-100"));
+        assert!(p.live_text().contains("line-100"));
+        assert!(!p.last_line().is_empty() && p.live_text().contains(&p.last_line()));
+        assert_eq!(p.scroll_state().offset, at, "看完要把用户的位置放回去");
     }
 
     #[test]
